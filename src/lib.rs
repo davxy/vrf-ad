@@ -1,9 +1,16 @@
 //! Verifiable random functions with additional data (VRF-AD), generic over a
 //! [`Suite`] on a prime-order group of the [`group`] crate.
+//!
+//! The `bandersnatch` feature adds the `suites::bandersnatch` module, with
+//! arkworks as the backend. It needs `alloc`. No feature is on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+
+#[cfg(feature = "bandersnatch")]
+mod arkworks;
+pub mod suites;
 
 #[cfg(test)]
 mod testing;
