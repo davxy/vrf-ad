@@ -277,7 +277,13 @@ impl<C: ArkCurve> Group for ArkPoint<C> {
     type Scalar = ArkScalar<C>;
 
     fn try_random<R: TryRng + ?Sized>(rng: &mut R) -> Result<Self, R::Error> {
-        Ok(Self::generator() * ArkScalar::try_random(rng)?)
+        // The `group` contract excludes the identity.
+        loop {
+            let scalar = ArkScalar::try_random(rng)?;
+            if !scalar.is_zero_vartime() {
+                return Ok(Self::generator() * scalar);
+            }
+        }
     }
 
     fn identity() -> Self {
@@ -337,6 +343,7 @@ pub(crate) mod tests {
                 point_outside_subgroup_rejected,
                 clear_cofactor_multiplies_by_cofactor,
                 random_scalar_is_first_valid_draw,
+                random_point_is_not_identity,
             );
         };
         ($curve:ty: $($name:ident),* $(,)?) => {$(
@@ -481,6 +488,19 @@ pub(crate) mod tests {
         let mut rng = Draws([too_large, unused_bits_set].into_iter());
         let Ok(random) = ArkScalar::<C>::try_random(&mut rng);
         assert_eq!(random, scalar);
+    }
+
+    /// `Group::try_random` promises an element that is not the identity, so a
+    /// zero scalar must give a new draw.
+    pub(crate) fn random_point_is_not_identity<C: ArkCurve>() {
+        let scalar = ArkScalar::<C>::from(2);
+        let mut rng = Draws(
+            [ArkScalar::<C>::ZERO, scalar]
+                .map(|draw| draw.to_repr())
+                .into_iter(),
+        );
+        let Ok(random) = ArkPoint::<C>::try_random(&mut rng);
+        assert_eq!(random, ArkPoint::generator() * scalar);
     }
 
     /// A curve point outside the prime-order subgroup. `None` for a curve of
