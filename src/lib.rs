@@ -11,6 +11,8 @@
 #[cfg(feature = "bandersnatch")]
 mod arkworks;
 pub mod suites;
+#[cfg(feature = "bandersnatch")]
+mod xof;
 
 #[cfg(test)]
 mod testing;
@@ -62,10 +64,28 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestSuite;
     use core::marker::PhantomData;
     use digest::Update;
     use group::ff::Field;
+
+    /// Run the generic tests of the `Suite` trait for a suite.
+    macro_rules! suite_tests {
+        ($suite:ty) => {
+            $crate::tests::suite_tests!(
+                $suite:
+                suite_value_has_value_traits,
+                scalar_is_erasable,
+                xof_is_a_function_and_forks,
+            );
+        };
+        ($suite:ty: $($name:ident),* $(,)?) => {$(
+            #[test]
+            fn $name() {
+                $crate::tests::$name::<$suite>();
+            }
+        )*};
+    }
+    pub(crate) use suite_tests;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct SuiteValue<S: Suite>(Element<S>, PhantomData<S>);
@@ -75,13 +95,13 @@ mod tests {
     /// A derive on a type that is generic over `S` puts its bound on `S`, and
     /// `PhantomData<S>` has the auto traits of `S`. The supertraits of `Suite`
     /// supply these bounds.
-    fn suite_value_has_value_traits<S: Suite>() {
+    pub(crate) fn suite_value_has_value_traits<S: Suite>() {
         assert_value_traits::<SuiteValue<S>>();
     }
 
     /// The schemes erase the secret scalar and each nonce, so generic code
     /// needs `Zeroize` on the scalar.
-    fn scalar_is_erasable<S: Suite>() {
+    pub(crate) fn scalar_is_erasable<S: Suite>() {
         let mut scalar = Scalar::<S>::ONE;
         scalar.zeroize();
         assert_eq!(scalar, Scalar::<S>::ZERO);
@@ -91,7 +111,7 @@ mod tests {
     /// output must depend only on the input. The nonce and the challenge come
     /// from copies of one state, and a copy that loses the input does not
     /// bind the statement.
-    fn xof_is_a_function_and_forks<S: Suite>() {
+    pub(crate) fn xof_is_a_function_and_forks<S: Suite>() {
         let output = |xof: S::Xof| {
             let mut output = [0; 32];
             xof.finalize_xof_into(&mut output);
@@ -111,18 +131,9 @@ mod tests {
         assert_ne!(output(absorb(&[b"statement", b"tag"])), output(statement));
     }
 
-    #[test]
-    fn test_suite_value_has_value_traits() {
-        suite_value_has_value_traits::<TestSuite>();
-    }
+    mod toy {
+        use crate::testing::TestSuite;
 
-    #[test]
-    fn test_suite_xof_is_a_function_and_forks() {
-        xof_is_a_function_and_forks::<TestSuite>();
-    }
-
-    #[test]
-    fn test_suite_scalar_is_erasable() {
-        scalar_is_erasable::<TestSuite>();
+        suite_tests!(TestSuite);
     }
 }

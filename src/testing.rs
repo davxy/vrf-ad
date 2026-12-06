@@ -1,4 +1,4 @@
-//! Test suite on a toy group, with no backend.
+//! Test support: a suite on a toy group, with no backend, and a hex decoder.
 
 use crate::Suite;
 use digest::{ExtendableOutput, Update};
@@ -9,6 +9,12 @@ use group::prime::PrimeGroup;
 use group::{Group, GroupEncoding};
 use shake::Shake256;
 use zeroize::DefaultIsZeroes;
+
+#[cfg(feature = "bandersnatch")]
+pub(crate) fn decode_hex<const N: usize>(hex: &str) -> [u8; N] {
+    assert_eq!(hex.len(), 2 * N);
+    core::array::from_fn(|index| u8::from_str_radix(&hex[2 * index..][..2], 16).unwrap())
+}
 
 /// Element and scalar of the additive group of the field with `2^61 - 1`
 /// elements. The discrete log is one field division.
