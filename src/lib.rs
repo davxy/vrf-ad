@@ -10,6 +10,8 @@
 
 #[cfg(feature = "bandersnatch")]
 mod arkworks;
+#[cfg(feature = "bandersnatch")]
+mod hash_to_curve;
 pub mod suites;
 #[cfg(feature = "bandersnatch")]
 mod xof;

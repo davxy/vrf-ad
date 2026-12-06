@@ -5,6 +5,10 @@
 //! accepts only the bytes that its result encodes to. The arkworks operations
 //! are not in constant time.
 
+use crate::hash_to_curve::Elligator2;
+use ark_ec::hashing::curve_maps::elligator2::{Elligator2Config, Elligator2Map};
+use ark_ec::hashing::map_to_curve_hasher::MapToCurve;
+use ark_ec::twisted_edwards::Projective;
 use ark_ec::{AffineRepr, CurveGroup, PrimeGroup as _};
 use ark_ff::{AdditiveGroup, FftField, Field as _, PrimeField as _, Zero};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
@@ -322,6 +326,24 @@ impl<C: ArkCurve> GroupEncoding for ArkPoint<C> {
 }
 
 impl<C: ArkCurve> PrimeGroup for ArkPoint<C> {}
+
+impl<C, P> Elligator2 for ArkPoint<C>
+where
+    C: ArkCurve<Group = Projective<P>>,
+    P: Elligator2Config<BaseField: ark_ff::PrimeField>,
+{
+    const FIELD_BITS: usize = P::BaseField::MODULUS_BIT_SIZE as usize;
+
+    fn map(bytes: &[u8]) -> Self {
+        let radix = P::BaseField::from(256u64);
+        let element = bytes.iter().fold(P::BaseField::ZERO, |element, byte| {
+            element * radix + P::BaseField::from(*byte)
+        });
+        let point =
+            Elligator2Map::<P>::map_to_curve(element).expect("Elligator2 maps each field element");
+        Self::clear_cofactor(point)
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod tests {
