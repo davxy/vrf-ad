@@ -1,8 +1,11 @@
 //! Straus multi-scalar multiplication with a window of one bit: one chain of
 //! doublings for a group of terms. See the Handbook of Elliptic and
-//! Hyperelliptic Curve Cryptography, Algorithm 9.23.
+//! Hyperelliptic Curve Cryptography, Algorithm 9.23. With `alloc`, many terms
+//! go to Pippenger.
 
 use crate::common::{MAX_INTEGER_LEN, scalar_to_le_bytes};
+#[cfg(feature = "alloc")]
+use crate::pippenger::{MIN_TERMS, pippenger};
 use crate::{Element, Scalar, Suite};
 use group::Group;
 use group::ff::{Field, PrimeField};
@@ -11,11 +14,25 @@ use group::ff::{Field, PrimeField};
 /// elements.
 const GROUP_LEN: usize = 4;
 
-/// `sum_i scalar_i * element_i`, with one pass for each group of
-/// `GROUP_LEN` terms. Variable time: use it only for public values.
+/// `sum_i scalar_i * element_i`: Pippenger from `MIN_TERMS` terms with
+/// `alloc`, else Straus. Variable time: use it only for public values.
 pub(crate) fn linear_combination<S: Suite>(
     terms: impl IntoIterator<Item = (Element<S>, Scalar<S>)>,
 ) -> Element<S> {
+    #[cfg(feature = "alloc")]
+    let terms = {
+        let terms: alloc::vec::Vec<_> = terms.into_iter().collect();
+        if terms.len() >= MIN_TERMS {
+            return pippenger::<S>(&terms);
+        }
+        terms
+    };
+    straus::<S>(terms)
+}
+
+/// `sum_i scalar_i * element_i`, with one pass for each group of
+/// `GROUP_LEN` terms.
+fn straus<S: Suite>(terms: impl IntoIterator<Item = (Element<S>, Scalar<S>)>) -> Element<S> {
     let mut terms = terms.into_iter();
     let mut group = [(Element::<S>::identity(), Scalar::<S>::ZERO); GROUP_LEN];
     let mut sum = Element::<S>::identity();
@@ -97,6 +114,20 @@ mod tests {
         for count in 0..=terms.len() {
             check(&terms[..count]);
             check(&special[..count]);
+        }
+    }
+
+    /// With `alloc`, the sum changes from Straus to Pippenger at
+    /// `MIN_TERMS`, and both sides of that limit must give the same sum.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn pippenger_limit() {
+        let large = -ToyGroup::from(0x5eed).invert().unwrap();
+        let terms: alloc::vec::Vec<_> = (0..MIN_TERMS as u64 + 2)
+            .map(|index| (ToyGroup::from(index + 1), large.pow_vartime([index + 1])))
+            .collect();
+        for count in MIN_TERMS - 1..=terms.len() {
+            check(&terms[..count]);
         }
     }
 

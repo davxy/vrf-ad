@@ -3,12 +3,16 @@
 //!
 //! The `bandersnatch` feature adds the `suites::bandersnatch` module, with
 //! arkworks as the backend. It needs `alloc`. The `decaf448` feature adds the
-//! `suites::decaf448` module, with `ed448-goldilocks` as the backend. No
-//! feature is on by default.
+//! `suites::decaf448` module, with `ed448-goldilocks` as the backend. The
+//! `alloc` feature makes the proofs with many I/O pairs faster. No feature is
+//! on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
 
 #[cfg(feature = "bandersnatch")]
 mod arkworks;
@@ -16,6 +20,8 @@ mod common;
 #[cfg(feature = "bandersnatch")]
 mod hash_to_curve;
 mod io;
+#[cfg(feature = "alloc")]
+mod pippenger;
 mod public;
 mod secret;
 mod straus;
