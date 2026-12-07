@@ -34,6 +34,12 @@ pub type BandersnatchPoint = ArkPoint<Bandersnatch>;
 /// Scalar of the Bandersnatch prime-order subgroup.
 pub type BandersnatchScalar = ArkScalar<Bandersnatch>;
 
+/// Compressed arkworks encoding of the generator of [`BandersnatchPoint`].
+const GENERATOR_BYTES: [u8; 32] = [
+    0x66, 0x41, 0x97, 0xcc, 0xb6, 0x67, 0x31, 0x5e, 0x60, 0x64, 0xe4, 0xee, 0x81, 0xad, 0x8c, 0x35,
+    0x86, 0xd5, 0xdc, 0xba, 0x50, 0x8b, 0x7d, 0x15, 0x0f, 0x3e, 0x12, 0xda, 0x9e, 0x66, 0x6c, 0x2a,
+];
+
 /// Suite `Bandersnatch-SHA512-ELL2-v1`.
 ///
 /// - XOF: SHA-512 in counter mode.
@@ -50,6 +56,10 @@ impl Suite for BandersnatchSha512Ell2 {
 
     fn hash_to_group(data: &[u8]) -> BandersnatchPoint {
         hash_to_curve::ell2_xmd_element_pad::<Self, Sha512>(data)
+    }
+
+    fn generator_bytes() -> [u8; 32] {
+        GENERATOR_BYTES
     }
 }
 
@@ -69,6 +79,10 @@ impl Suite for BandersnatchSha512Ell2V2 {
 
     fn hash_to_group(data: &[u8]) -> BandersnatchPoint {
         hash_to_curve::ell2_xmd::<Self, Sha512>(data)
+    }
+
+    fn generator_bytes() -> [u8; 32] {
+        GENERATOR_BYTES
     }
 }
 

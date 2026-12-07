@@ -93,10 +93,48 @@ const fn security_len<S: Suite>() -> usize {
 
 /// The little-endian integer of `bytes`, modulo the order of the group.
 pub(crate) fn scalar_from_le_bytes<S: Suite>(bytes: &[u8]) -> Scalar<S> {
-    let radix = Scalar::<S>::from(256);
-    bytes.iter().rev().fold(Scalar::<S>::ZERO, |scalar, byte| {
-        scalar * radix + Scalar::<S>::from(u64::from(*byte))
-    })
+    let radix = Scalar::<S>::from(1 << 32).square();
+    bytes
+        .chunks(8)
+        .rev()
+        .fold(Scalar::<S>::ZERO, |scalar, chunk| {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            scalar * radix + Scalar::<S>::from(u64::from_le_bytes(word))
+        })
+}
+
+/// Maximum length of the integer of a scalar, in bytes.
+pub(crate) const MAX_INTEGER_LEN: usize = 64;
+
+/// The integer of `scalar` as little-endian bytes. `ff` leaves the byte
+/// order of `to_repr` to the implementation, so `ONE` gives it.
+pub(crate) fn scalar_to_le_bytes<F: PrimeField>(scalar: &F) -> [u8; MAX_INTEGER_LEN] {
+    let len = const {
+        assert!(
+            F::NUM_BITS as usize <= 8 * MAX_INTEGER_LEN,
+            "the integer of a scalar must go into MAX_INTEGER_LEN bytes"
+        );
+        (F::NUM_BITS as usize).div_ceil(8)
+    };
+    repr_to_le_bytes(scalar.to_repr().as_ref(), F::ONE.to_repr().as_ref(), len)
+        .expect("to_repr of the scalar must be a little- or big-endian integer")
+}
+
+/// The `len` low bytes of the integer `repr`, in the byte order of `one`.
+/// `None` if `one` is not 1 in one of the two byte orders.
+fn repr_to_le_bytes(repr: &[u8], one: &[u8], len: usize) -> Option<[u8; MAX_INTEGER_LEN]> {
+    let is_zero = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0);
+    let mut bytes = [0; MAX_INTEGER_LEN];
+    match one {
+        [1, high @ ..] if is_zero(high) => bytes[..len].copy_from_slice(&repr[..len]),
+        [high @ .., 1] if is_zero(high) => {
+            bytes[..len].copy_from_slice(&repr[repr.len() - len..]);
+            bytes[..len].reverse();
+        }
+        _ => return None,
+    }
+    Some(bytes)
 }
 
 /// Deterministic nonce for `secret` and the input in `transcript`. With `e` =
@@ -156,9 +194,11 @@ pub(crate) fn statement<S: Suite>(
     let mut transcript = Transcript::new();
     transcript.tag(scheme);
     transcript.absorb_len(1 + ios.len());
-    for (input, output) in pairs(public, ios) {
-        transcript.absorb_element(&input);
-        transcript.absorb_element(&output);
+    transcript.absorb(S::generator_bytes().as_ref());
+    transcript.absorb(public.to_bytes().as_ref());
+    for pair in ios {
+        transcript.absorb_element(&pair.input.into_element());
+        transcript.absorb_element(&pair.output.into_element());
     }
     transcript.absorb_len(ad.len());
     transcript.absorb(ad);
@@ -197,7 +237,7 @@ pub(crate) fn challenge<S: Suite>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestSuite;
+    use crate::testing::{TestSuite, ToyGroup};
     use shake::Shake256;
 
     /// The XOF bytes of a key or of a nonce are a little-endian integer
@@ -214,6 +254,81 @@ mod tests {
             scalar_from_le_bytes::<TestSuite>(&[0xff; 12]),
             Scalar::<TestSuite>::from((1 << 35) - 1)
         );
+    }
+
+    /// A step can read more than one byte, and the top step can be shorter.
+    /// Bytes that all differ show a wrong order of the bytes or of the steps,
+    /// and each length gives another top step.
+    #[test]
+    fn bytes_follow_the_byte_wise_sum() {
+        let bytes: [u8; 20] = core::array::from_fn(|index| index as u8 * 13 + 1);
+        for len in 0..=bytes.len() {
+            let expected = bytes[..len]
+                .iter()
+                .rev()
+                .fold(ToyGroup::ZERO, |scalar, byte| {
+                    scalar * ToyGroup::from(256) + ToyGroup::from(u64::from(*byte))
+                });
+            assert_eq!(
+                scalar_from_le_bytes::<TestSuite>(&bytes[..len]),
+                expected,
+                "{len} bytes"
+            );
+        }
+    }
+
+    #[derive(PrimeField)]
+    #[PrimeFieldModulus = "2305843009213693951"]
+    #[PrimeFieldGenerator = "37"]
+    #[PrimeFieldReprEndianness = "big"]
+    struct BigEndianToy([u64; 1]);
+
+    /// Straus reads the bits of each scalar from these bytes, and `ff`
+    /// leaves the byte order of `to_repr` to the implementation. A wrong
+    /// bit gives a wrong commitment. `p - 1` has each bit but the lowest.
+    #[test]
+    fn scalar_bytes_do_not_depend_on_repr_order() {
+        let expected = |value: u64| {
+            let mut bytes = [0; MAX_INTEGER_LEN];
+            bytes[..8].copy_from_slice(&value.to_le_bytes());
+            bytes
+        };
+        for value in (0..61)
+            .map(|bit| 1 << bit)
+            .chain([0, 0x0201, (1 << 61) - 2])
+        {
+            let little = Scalar::<TestSuite>::from(value);
+            assert_eq!(scalar_to_le_bytes(&little), expected(value), "{value:#x}");
+            let big = BigEndianToy::from(value);
+            assert_eq!(scalar_to_le_bytes(&big), expected(value), "{value:#x}");
+        }
+    }
+
+    /// `to_repr` can be longer than the integer: the Ed448 scalar has 57
+    /// bytes for 446 bits. The extra bytes are high bytes, so they are at
+    /// the end of a little-endian and at the start of a big-endian `repr`.
+    #[test]
+    fn long_repr_gives_the_low_bytes() {
+        let mut expected = [0; MAX_INTEGER_LEN];
+        expected[..3].copy_from_slice(&[1, 2, 3]);
+        assert_eq!(
+            repr_to_le_bytes(&[1, 2, 3, 0], &[1, 0, 0, 0], 3),
+            Some(expected)
+        );
+        assert_eq!(
+            repr_to_le_bytes(&[0, 3, 2, 1], &[0, 0, 0, 1], 3),
+            Some(expected)
+        );
+    }
+
+    /// Bytes that are not an integer in one byte order give wrong bits, so
+    /// the conversion must stop. `ONE` must have the byte 1 at one end and
+    /// zeros in each other byte.
+    #[test]
+    fn other_repr_order_is_rejected() {
+        for one in [[1, 0, 0, 1], [2, 0, 0, 0], [0, 0, 0, 2], [0, 1, 0, 0]] {
+            assert_eq!(repr_to_le_bytes(&[0; 4], &one, 4), None, "{one:?}");
+        }
     }
 
     /// The suite identifier separates the hashes of two suites with the same
