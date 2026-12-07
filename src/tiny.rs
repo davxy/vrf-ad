@@ -5,7 +5,7 @@
 use crate::common::{
     MAX_SECURITY_LEN, Tag, challenge, nonce, pairs, scalar_from_le_bytes, statement, weights,
 };
-use crate::straus::linear_combination;
+use crate::msm::linear_combination;
 use crate::{Error, IoPair, PublicKey, Scalar, SecretKey, Suite};
 use group::ff::PrimeField;
 

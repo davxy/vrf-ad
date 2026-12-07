@@ -20,11 +20,9 @@ mod common;
 #[cfg(feature = "bandersnatch")]
 mod hash_to_curve;
 mod io;
-#[cfg(feature = "alloc")]
-mod pippenger;
+mod msm;
 mod public;
 mod secret;
-mod straus;
 pub mod suites;
 pub mod tiny;
 #[cfg(feature = "bandersnatch")]
