@@ -1,15 +1,37 @@
 //! Compatibility with ark-vrf: each test runs this crate and ark-vrf on the
 //! same inputs, and the bytes must be equal.
+//!
+//! Tested, for the Bandersnatch suites v1 and v2:
+//!
+//! - `SUITE_ID` and the security level.
+//! - `hash_to_group` against `data_to_point`.
+//! - `Suite::Xof` against the ark-vrf transcript with an empty label,
+//!   through `absorb_raw` and `squeeze_raw`.
+//!
+//! Tested for the group, which v1 and v2 share:
+//!
+//! - The generator, and the bytes of scalars and of their multiples of the
+//!   generator, which each library decodes.
+//! - The strings that each library accepts as an element or a scalar, with
+//!   the decoders of an ark-vrf proof: bit flips of valid encodings, the
+//!   moduli, and pseudo-random strings.
+//!
+//! Not tested:
+//!
+//! - Public keys, nonce, challenge, output hash, prove and verify. This
+//!   crate does not have them yet. ark-vrf rejects the identity as a public
+//!   key or an output, and the element decoder of this crate accepts it.
 
 #![cfg(feature = "bandersnatch")]
 
 use ark_vrf::reexports::ark_ec::CurveGroup;
-use ark_vrf::reexports::ark_ff::PrimeField as _;
+use ark_vrf::reexports::ark_ff::{BigInteger, PrimeField as _};
 use ark_vrf::reexports::ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_vrf::utils::Transcript;
 use digest::{ExtendableOutput, Update, XofReader};
 use group::ff::PrimeField;
 use group::{Group, GroupEncoding};
+use std::collections::BTreeSet;
 use vrf_ad::Suite;
 use vrf_ad::suites::bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
@@ -19,6 +41,7 @@ type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
 type ArkPoint = ark_vrf::AffinePoint<ArkSuite>;
 type ArkScalar = ark_vrf::ScalarField<ArkSuite>;
+type ArkBase = ark_vrf::BaseField<ArkSuite>;
 
 /// Bytes that are different for each length and each position.
 fn pattern(len: usize) -> Vec<u8> {
@@ -150,4 +173,122 @@ fn encodings_agree() {
             their_point
         );
     }
+}
+
+/// Each string with one bit flipped.
+fn bit_flips(bytes: Vec<u8>) -> impl Iterator<Item = Vec<u8>> {
+    (0..8 * bytes.len()).map(move |bit| {
+        let mut flipped = bytes.clone();
+        flipped[bit / 8] ^= 1 << (bit % 8);
+        flipped
+    })
+}
+
+fn random_strings(count: usize) -> impl Iterator<Item = Vec<u8>> {
+    let mut xof = <BandersnatchSha512Ell2 as Suite>::Xof::default().finalize_xof();
+    (0..count).map(move |_| {
+        let mut bytes = vec![0; 32];
+        xof.read(&mut bytes);
+        bytes
+    })
+}
+
+fn modulus_and_next<B: BigInteger>(modulus: B) -> [Vec<u8>; 2] {
+    let mut next = modulus;
+    next.add_with_carry(&B::from(1u64));
+    [modulus.to_bytes_le(), next.to_bytes_le()]
+}
+
+/// A thin VRF proof is a point and a scalar, and ark-vrf decodes them as in
+/// its other proofs. Its point decoder is private, and it rejects strings
+/// that the arkworks decoder accepts.
+fn ark_vrf_proof_decodes(point: &[u8], scalar: &[u8]) -> bool {
+    let proof = [point, scalar].concat();
+    ark_vrf::thin::Proof::<ArkSuite>::deserialize_compressed(&proof[..]).is_ok()
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PointBytes {
+    NoCurvePoint,
+    SecondEncoding,
+    OutsideSubgroup,
+    Valid,
+}
+
+/// The class of a string, from the arkworks decoder with no subgroup check.
+fn point_bytes(bytes: &[u8]) -> PointBytes {
+    match ArkPoint::deserialize_compressed_unchecked(bytes) {
+        Err(_) => PointBytes::NoCurvePoint,
+        Ok(point) if ark_bytes(&point) != bytes => PointBytes::SecondEncoding,
+        Ok(point) if !point.is_in_correct_subgroup_assuming_on_curve() => {
+            PointBytes::OutsideSubgroup
+        }
+        Ok(_) => PointBytes::Valid,
+    }
+}
+
+/// A proof that one library decodes and the other rejects verifies only in
+/// one of them. Thus the element decoder of this crate must accept the same
+/// strings as the point decoder of an ark-vrf proof.
+#[test]
+fn element_decoders_agree() {
+    let identity = ark_bytes(&ArkPoint::zero());
+    let generator = ark_bytes(&<ArkSuite as ark_vrf::Suite>::GENERATOR);
+    let [modulus, modulus_next] = modulus_and_next(ArkBase::MODULUS);
+    let unreduced = [modulus, modulus_next, vec![0xff; 32]];
+    let unreduced_with_sign_flipped = unreduced.clone().map(|mut bytes| {
+        bytes[31] ^= 0x80;
+        bytes
+    });
+    let strings = [identity.clone()]
+        .into_iter()
+        .chain(bit_flips(identity))
+        .chain(bit_flips(generator))
+        .chain(unreduced)
+        .chain(unreduced_with_sign_flipped)
+        .chain(random_strings(64));
+
+    let scalar = ark_bytes(&ArkScalar::from(1u64));
+    let mut classes = BTreeSet::new();
+    for bytes in strings {
+        let ours = BandersnatchPoint::from_bytes(&bytes.as_slice().try_into().unwrap());
+        assert_eq!(
+            bool::from(ours.is_some()),
+            ark_vrf_proof_decodes(&bytes, &scalar),
+            "{bytes:02x?}"
+        );
+        classes.insert(point_bytes(&bytes));
+    }
+    use PointBytes::*;
+    assert_eq!(
+        classes,
+        BTreeSet::from([NoCurvePoint, SecondEncoding, OutsideSubgroup, Valid])
+    );
+}
+
+/// The scalar decoder of this crate must accept the same strings as the
+/// scalar decoder of an ark-vrf proof, for the reason of
+/// `element_decoders_agree`.
+#[test]
+fn scalar_decoders_agree() {
+    let [order, order_next] = modulus_and_next(ArkScalar::MODULUS);
+    let minus_one = -ArkScalar::from(1u64);
+    let strings = [ArkScalar::from(0u64), ArkScalar::from(1u64), minus_one]
+        .into_iter()
+        .flat_map(|scalar| bit_flips(ark_bytes(&scalar)))
+        .chain([order.clone(), order_next, vec![0xff; 32]])
+        .chain(random_strings(64));
+
+    let generator = ark_bytes(&<ArkSuite as ark_vrf::Suite>::GENERATOR);
+    let mut below_order = BTreeSet::new();
+    for bytes in strings {
+        let ours = BandersnatchScalar::from_repr(bytes.as_slice().try_into().unwrap());
+        assert_eq!(
+            bool::from(ours.is_some()),
+            ark_vrf_proof_decodes(&generator, &bytes),
+            "{bytes:02x?}"
+        );
+        below_order.insert(bytes.iter().rev().lt(order.iter().rev()));
+    }
+    assert_eq!(below_order, BTreeSet::from([false, true]));
 }
