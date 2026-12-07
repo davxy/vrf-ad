@@ -41,6 +41,7 @@ pub type Scalar<S> = <Element<S> as Group>::Scalar;
 
 /// Error of the crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// Invalid input data, for example the identity as a public key.
     InvalidData,
