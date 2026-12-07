@@ -39,7 +39,7 @@ pub use secret::{SecretKey, SecretScalar};
 
 use core::fmt::{self, Debug};
 use digest::ExtendableOutput;
-use group::{Group, prime::PrimeGroup};
+use group::{Group, GroupEncoding, prime::PrimeGroup};
 use zeroize::Zeroize;
 
 /// Group element of a suite.
@@ -88,7 +88,7 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
     /// [`PrimeGroup`] is only a marker and the schemes do no subgroup checks,
     /// so each value of the type must be in the prime-order group. The
     /// decoder must accept one byte string for each element, which
-    /// [`GroupEncoding`](group::GroupEncoding) does not promise.
+    /// [`GroupEncoding`] does not promise.
     type Group: PrimeGroup<Scalar: Zeroize>;
 
     /// Extendable-output function (XOF) of the schemes, with a security of
@@ -101,6 +101,13 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
     /// `data` can come from an attacker. Its hash domain must be separate
     /// from the hashes of the schemes, which use [`Self::Xof`].
     fn hash_to_group(data: &[u8]) -> Self::Group;
+
+    /// The encoding of the generator, which the transcript of each proof
+    /// absorbs. A suite can return a literal, so that no proof encodes the
+    /// generator.
+    fn generator_bytes() -> <Self::Group as GroupEncoding>::Repr {
+        Self::Group::generator().to_bytes()
+    }
 }
 
 #[cfg(test)]
@@ -109,6 +116,7 @@ mod tests {
     use crate::common::{MAX_INTEGER_LEN, scalar_to_le_bytes};
     use core::marker::PhantomData;
     use digest::Update;
+    use group::GroupEncoding;
     use group::ff::{Field, PrimeField};
 
     /// Run the generic tests of the `Suite` trait for a suite.
@@ -120,6 +128,7 @@ mod tests {
                 scalar_is_erasable,
                 xof_is_a_function_and_forks,
                 scalar_bytes_follow_is_odd,
+                generator_bytes_encode_the_generator,
             );
         };
         ($suite:ty: $($name:ident),* $(,)?) => {$(
@@ -195,6 +204,16 @@ mod tests {
             }
             assert_eq!(scalar_to_le_bytes(&scalar), expected);
         }
+    }
+
+    /// The transcript of a proof absorbs `generator_bytes`, and another
+    /// implementation of the suite encodes the generator. A suite that
+    /// returns a literal must return this encoding.
+    pub(crate) fn generator_bytes_encode_the_generator<S: Suite>() {
+        assert_eq!(
+            S::generator_bytes().as_ref(),
+            Element::<S>::generator().to_bytes().as_ref()
+        );
     }
 
     mod toy {

@@ -1,6 +1,6 @@
 # Benchmark Baseline
 
-Date: 2026-12-07, at `71d924e` with Straus in Tiny VRF
+Date: 2026-12-07, after `48bcfae`, with 8-byte scalar steps and cached encodings of `G` and `Y`
 Features: `bandersnatch`, `decaf448`
 Backends: arkworks 0.6 (no `asm`), `ed448-goldilocks` 0.14.0-pre.15
 Criterion: 0.8.2, `--quick` mode. Each value is the median of five runs.
@@ -20,9 +20,9 @@ cargo bench --all-features --bench common --bench tiny -- --quick
 
 | Benchmark     | Bandersnatch-SHA512-ELL2-v1 | Decaf448-SHAKE256-v1 |
 |:--------------|----------------------------:|---------------------:|
-| vrf_output    |                    75.37 us |             688.7 us |
-| hash_to_group |                    74.62 us |             75.94 us |
-| output_hash   |                    3.421 us |             37.35 us |
+| vrf_output    |                    75.36 us |             680.1 us |
+| hash_to_group |                    75.38 us |             77.14 us |
+| output_hash   |                    3.425 us |             37.51 us |
 
 ## Tiny VRF Operations (`tiny.rs`)
 
@@ -30,5 +30,5 @@ One I/O pair.
 
 | Benchmark   | Bandersnatch-SHA512-ELL2-v1 | Decaf448-SHAKE256-v1 |
 |:------------|----------------------------:|---------------------:|
-| tiny_prove  |                    153.5 us |             1.235 ms |
-| tiny_verify |                    133.6 us |             930.4 us |
+| tiny_prove  |                    137.9 us |             1.097 ms |
+| tiny_verify |                    122.1 us |             836.8 us |

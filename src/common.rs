@@ -93,10 +93,15 @@ const fn security_len<S: Suite>() -> usize {
 
 /// The little-endian integer of `bytes`, modulo the order of the group.
 pub(crate) fn scalar_from_le_bytes<S: Suite>(bytes: &[u8]) -> Scalar<S> {
-    let radix = Scalar::<S>::from(256);
-    bytes.iter().rev().fold(Scalar::<S>::ZERO, |scalar, byte| {
-        scalar * radix + Scalar::<S>::from(u64::from(*byte))
-    })
+    let radix = Scalar::<S>::from(1 << 32).square();
+    bytes
+        .chunks(8)
+        .rev()
+        .fold(Scalar::<S>::ZERO, |scalar, chunk| {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            scalar * radix + Scalar::<S>::from(u64::from_le_bytes(word))
+        })
 }
 
 /// Maximum length of the integer of a scalar, in bytes.
@@ -189,9 +194,11 @@ pub(crate) fn statement<S: Suite>(
     let mut transcript = Transcript::new();
     transcript.tag(scheme);
     transcript.absorb_len(1 + ios.len());
-    for (input, output) in pairs(public, ios) {
-        transcript.absorb_element(&input);
-        transcript.absorb_element(&output);
+    transcript.absorb(S::generator_bytes().as_ref());
+    transcript.absorb(public.to_bytes().as_ref());
+    for pair in ios {
+        transcript.absorb_element(&pair.input.into_element());
+        transcript.absorb_element(&pair.output.into_element());
     }
     transcript.absorb_len(ad.len());
     transcript.absorb(ad);
@@ -230,7 +237,7 @@ pub(crate) fn challenge<S: Suite>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TestSuite;
+    use crate::testing::{TestSuite, ToyGroup};
     use shake::Shake256;
 
     /// The XOF bytes of a key or of a nonce are a little-endian integer
@@ -247,6 +254,27 @@ mod tests {
             scalar_from_le_bytes::<TestSuite>(&[0xff; 12]),
             Scalar::<TestSuite>::from((1 << 35) - 1)
         );
+    }
+
+    /// A step can read more than one byte, and the top step can be shorter.
+    /// Bytes that all differ show a wrong order of the bytes or of the steps,
+    /// and each length gives another top step.
+    #[test]
+    fn bytes_follow_the_byte_wise_sum() {
+        let bytes: [u8; 20] = core::array::from_fn(|index| index as u8 * 13 + 1);
+        for len in 0..=bytes.len() {
+            let expected = bytes[..len]
+                .iter()
+                .rev()
+                .fold(ToyGroup::ZERO, |scalar, byte| {
+                    scalar * ToyGroup::from(256) + ToyGroup::from(u64::from(*byte))
+                });
+            assert_eq!(
+                scalar_from_le_bytes::<TestSuite>(&bytes[..len]),
+                expected,
+                "{len} bytes"
+            );
+        }
     }
 
     #[derive(PrimeField)]

@@ -6,6 +6,7 @@ use crate::Suite;
 use crate::common::Tag;
 use ed448_goldilocks::hash2curve::GroupDigest;
 use ed448_goldilocks::{Decaf448, DecafPoint};
+use group::GroupEncoding;
 use shake::Shake256;
 
 /// Suite `Decaf448-SHAKE256-v1`.
@@ -24,6 +25,13 @@ impl Suite for Decaf448Shake256 {
     fn hash_to_group(data: &[u8]) -> DecafPoint {
         let dst = [Self::SUITE_ID, &[Tag::HashToCurve as u8]];
         Decaf448::hash_from_bytes(&[data], &dst).expect("the DST is not empty")
+    }
+
+    /// The encoding of the generator in RFC 9496.
+    fn generator_bytes() -> <DecafPoint as GroupEncoding>::Repr {
+        let mut bytes = [0x33; 56];
+        bytes[..28].fill(0x66);
+        bytes.into()
     }
 }
 
