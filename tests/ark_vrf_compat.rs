@@ -12,6 +12,8 @@
 //!
 //! - The generator, and the bytes of scalars and of their multiples of the
 //!   generator, which each library decodes.
+//! - `SecretScalar`: the bytes of each library, which the other decodes,
+//!   and `mul_element` against `mul_point`.
 //! - The strings that each library accepts as an element or a scalar, with
 //!   the decoders of an ark-vrf proof: bit flips of valid encodings, the
 //!   moduli, and pseudo-random strings.
@@ -32,10 +34,10 @@ use digest::{ExtendableOutput, Update, XofReader};
 use group::ff::PrimeField;
 use group::{Group, GroupEncoding};
 use std::collections::BTreeSet;
-use vrf_ad::Suite;
 use vrf_ad::suites::bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
+use vrf_ad::{SecretScalar, Suite};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
@@ -172,6 +174,37 @@ fn encodings_agree() {
             ArkPoint::deserialize_compressed(&our_point.to_bytes()[..]).unwrap(),
             their_point
         );
+    }
+}
+
+/// A secret key or a blinding factor that one library stores must give the
+/// same products in the other. ark-vrf encodes `SecretScalar` with its own
+/// derive, so the test uses those bytes and not the scalar bytes.
+#[test]
+fn secret_scalars_agree() {
+    let generator = <ArkSuite as ark_vrf::Suite>::GENERATOR;
+    let scalars = [ArkScalar::from(1u64), -ArkScalar::from(1u64)]
+        .into_iter()
+        .chain((64..128).map(|len| ArkScalar::from_le_bytes_mod_order(&pattern(len))));
+
+    for scalar in scalars {
+        let their_secret = ark_vrf::SecretScalar::<ArkSuite>::new(scalar);
+        let bytes: [u8; 32] = ark_bytes(&their_secret).try_into().unwrap();
+        let our_secret = SecretScalar::<BandersnatchSha512Ell2>::new(
+            BandersnatchScalar::from_repr(bytes).unwrap(),
+        );
+        assert_eq!(
+            our_secret
+                .mul_element(BandersnatchPoint::generator())
+                .to_bytes()
+                .as_ref(),
+            ark_bytes(&their_secret.mul_point(generator).into_affine())
+        );
+
+        let our_bytes = our_secret.expose_secret().to_repr();
+        let decoded =
+            ark_vrf::SecretScalar::<ArkSuite>::deserialize_compressed(&our_bytes[..]).unwrap();
+        assert_eq!(decoded.expose_secret(), &scalar);
     }
 }
 
