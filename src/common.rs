@@ -7,15 +7,25 @@ use group::ff::{Field, PrimeField};
 use group::{Group, GroupEncoding};
 use zeroize::Zeroize;
 
-/// Domain separation tags. Each hash absorbs its tag as one byte.
+/// Domain separation tags. Each hash absorbs its tag as one byte, after
+/// `SUITE_ID` or after the input that it extends. The values are in blocks
+/// of sixteen by purpose.
 #[repr(u8)]
 pub(crate) enum Tag {
+    /// Statement of a Tiny VRF proof, after `SUITE_ID` ([`statement`]).
     TinyVrf = 0x00,
+    /// Expansion of the secret scalar into 64 bytes, after the input of [`nonce`].
     NonceExpand = 0x10,
+    /// Nonce from the expanded secret, after the input of [`nonce`]: a statement,
+    /// or the seed of a key.
     Nonce = 0x11,
+    /// Hash of a VRF output, after `SUITE_ID` ([`Output::hash`](crate::Output::hash)).
     OutputHash = 0x20,
+    /// Weights of the pairs, after the statement ([`weights`]).
     Delinearize = 0x30,
+    /// Challenge, after the statement and before the commitment ([`challenge`]).
     Challenge = 0x40,
+    /// Hash to the group: the DST is `SUITE_ID || 0x60`.
     #[cfg(feature = "bandersnatch")]
     HashToCurve = 0x60,
 }
