@@ -26,7 +26,7 @@ pub(crate) enum Tag {
     /// Challenge, after the statement and before the commitment ([`challenge`]).
     Challenge = 0x40,
     /// Hash to the group: the DST is `SUITE_ID || 0x60`.
-    #[cfg(feature = "bandersnatch")]
+    #[cfg(any(feature = "bandersnatch", feature = "decaf448"))]
     HashToCurve = 0x60,
 }
 

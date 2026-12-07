@@ -2,7 +2,9 @@
 //! [`Suite`] on a prime-order group of the [`group`] crate.
 //!
 //! The `bandersnatch` feature adds the `suites::bandersnatch` module, with
-//! arkworks as the backend. It needs `alloc`. No feature is on by default.
+//! arkworks as the backend. It needs `alloc`. The `decaf448` feature adds the
+//! `suites::decaf448` module, with `ed448-goldilocks` as the backend. No
+//! feature is on by default.
 
 #![no_std]
 #![deny(unsafe_code)]

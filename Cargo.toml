@@ -9,9 +9,12 @@ ark-ed-on-bls12-381-bandersnatch = { version = "0.6", default-features = false, 
 ark-ff = { version = "0.6", default-features = false, optional = true }
 ark-serialize = { version = "0.6", default-features = false, optional = true }
 digest = { version = "0.11", default-features = false }
+# Pre-release, so the version is exact: a later pre-release can change the API.
+ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, optional = true }
 group ={ version = "0.14", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 sha2 = { version = "0.11", default-features = false, optional = true }
+shake = { version = "0.1", default-features = false, optional = true }
 subtle = { version = "2.2", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 
@@ -28,3 +31,4 @@ bandersnatch = [
     "dep:ark-serialize",
     "dep:sha2",
 ]
+decaf448 = ["dep:ed448-goldilocks", "dep:shake"]
