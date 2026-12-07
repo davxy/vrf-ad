@@ -10,8 +10,10 @@
 
 #[cfg(feature = "bandersnatch")]
 mod arkworks;
+mod common;
 #[cfg(feature = "bandersnatch")]
 mod hash_to_curve;
+mod public;
 mod secret;
 pub mod suites;
 #[cfg(feature = "bandersnatch")]
@@ -20,9 +22,10 @@ mod xof;
 #[cfg(test)]
 mod testing;
 
-pub use secret::SecretScalar;
+pub use public::PublicKey;
+pub use secret::{SecretKey, SecretScalar};
 
-use core::fmt::Debug;
+use core::fmt::{self, Debug};
 use digest::ExtendableOutput;
 use group::{Group, prime::PrimeGroup};
 use zeroize::Zeroize;
@@ -32,6 +35,23 @@ pub type Element<S> = <S as Suite>::Group;
 
 /// Scalar of a suite.
 pub type Scalar<S> = <Element<S> as Group>::Scalar;
+
+/// Error of the crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Invalid input data, for example the identity as a public key.
+    InvalidData,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::InvalidData => f.write_str("invalid data"),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
 
 /// Cipher suite: a group, an extendable-output function and a hash-to-group
 /// function.

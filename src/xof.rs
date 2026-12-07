@@ -3,7 +3,7 @@
 use digest::{Digest, ExtendableOutput, Output, Update, XofReader};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// XOF from the hash `H`, with the output of `DigestXof` in ark-vrf.
+/// XOF from the hash `H`.
 ///
 /// For `seed = H(input)`, the output is the blocks `H(seed || counter)`. The
 /// counter starts at 0 and has 8 little-endian bytes.

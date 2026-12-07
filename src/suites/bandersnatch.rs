@@ -34,7 +34,7 @@ pub type BandersnatchPoint = ArkPoint<Bandersnatch>;
 /// Scalar of the Bandersnatch prime-order subgroup.
 pub type BandersnatchScalar = ArkScalar<Bandersnatch>;
 
-/// Suite `Bandersnatch-SHA512-ELL2-v1` of ark-vrf.
+/// Suite `Bandersnatch-SHA512-ELL2-v1`.
 ///
 /// - XOF: SHA-512 in counter mode.
 /// - Hash-to-group: Elligator2 with `expand_message_xmd` and SHA-512, with
@@ -53,7 +53,7 @@ impl Suite for BandersnatchSha512Ell2 {
     }
 }
 
-/// Suite `Bandersnatch-SHA512-ELL2-v2` of ark-vrf.
+/// Suite `Bandersnatch-SHA512-ELL2-v2`.
 ///
 /// - XOF: SHA-512 in counter mode.
 /// - Hash-to-group: Elligator2 with `expand_message_xmd` and SHA-512, with
