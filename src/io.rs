@@ -82,6 +82,12 @@ pub struct IoPair<S: Suite> {
     pub output: Output<S>,
 }
 
+impl<S: Suite> AsRef<[IoPair<S>]> for IoPair<S> {
+    fn as_ref(&self) -> &[IoPair<S>] {
+        core::slice::from_ref(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +150,16 @@ mod tests {
         let hash = |element: ToyGroup| Output::<TestSuite>::from_element(element).unwrap().hash();
         let generator_hash: [u8; 32] = hash(ToyGroup::generator());
         assert_ne!(generator_hash, hash(ToyGroup::generator().double()));
+    }
+
+    /// A prover takes `impl AsRef<[IoPair]>`, so one pair must be the
+    /// statement with this pair. With an empty slice, the proof and its
+    /// verification both leave out the pair, and the proof still verifies.
+    #[test]
+    fn pair_is_a_slice_of_one_pair() {
+        let input = Input::<TestSuite>::new(b"data").unwrap();
+        let output = Output::<TestSuite>::from_element(ToyGroup::generator()).unwrap();
+        let pair = IoPair { input, output };
+        assert_eq!(pair.as_ref(), &[pair]);
     }
 }

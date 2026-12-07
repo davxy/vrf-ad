@@ -17,6 +17,7 @@ mod io;
 mod public;
 mod secret;
 pub mod suites;
+pub mod tiny;
 #[cfg(feature = "bandersnatch")]
 mod xof;
 
@@ -43,12 +44,15 @@ pub type Scalar<S> = <Element<S> as Group>::Scalar;
 pub enum Error {
     /// Invalid input data, for example the identity as a public key.
     InvalidData,
+    /// Proof verification failed.
+    VerificationFailure,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::InvalidData => f.write_str("invalid data"),
+            Error::VerificationFailure => f.write_str("proof verification failed"),
         }
     }
 }
@@ -65,7 +69,8 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
     const SUITE_ID: &'static [u8];
 
     /// Security level in bytes: the length of the challenge and of each
-    /// delinearization scalar.
+    /// delinearization scalar. At most 64, and at most `CAPACITY / 8` of the
+    /// scalar field, so that each challenge is a scalar.
     const SECURITY_LEN: usize;
 
     /// Group of prime order.

@@ -33,6 +33,14 @@ impl<S: Suite> SecretScalar<S> {
     pub fn mul_element(&self, element: Element<S>) -> Element<S> {
         element * self.0
     }
+
+    /// Response of a proof with the nonce `self`: `self + c * secret`.
+    pub(crate) fn response(&self, c: Scalar<S>, secret: &Self) -> Scalar<S> {
+        let mut product = c * secret.0;
+        let response = self.0 + product;
+        product.zeroize();
+        response
+    }
 }
 
 impl<S: Suite> Zeroize for SecretScalar<S> {
