@@ -5,7 +5,8 @@
 use crate::common::{
     MAX_SECURITY_LEN, Tag, challenge, nonce, pairs, scalar_from_le_bytes, statement, weights,
 };
-use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, Suite};
+use crate::straus::linear_combination;
+use crate::{Error, IoPair, PublicKey, Scalar, SecretKey, Suite};
 use group::ff::PrimeField;
 
 /// Tiny VRF proof. The encoding is `c` as `SECURITY_LEN` little-endian bytes,
@@ -28,10 +29,10 @@ impl<S: Suite> Proof<S> {
         let (public, ios) = (secret.public_key(), ios.as_ref());
         let transcript = statement(Tag::TinyVrf, public, ios, ad.as_ref());
         let nonce = nonce::<S>(secret.scalar(), transcript.clone());
-        let merged_input: Element<S> = pairs(public, ios)
+        let weighted_inputs = pairs(public, ios)
             .zip(weights::<S>(&transcript))
-            .map(|((input, _), weight)| input * weight)
-            .sum();
+            .map(|((input, _), weight)| (input, weight));
+        let merged_input = linear_combination::<S>(weighted_inputs);
         let c = challenge::<S>(transcript, nonce.mul_element(merged_input));
         let s = nonce.response(
             scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]),
@@ -51,10 +52,10 @@ impl<S: Suite> Proof<S> {
         let ios = ios.as_ref();
         let transcript = statement(Tag::TinyVrf, *public, ios, ad.as_ref());
         let c = scalar_from_le_bytes::<S>(&self.c[..S::SECURITY_LEN]);
-        let commitment: Element<S> = pairs(*public, ios)
-            .zip(weights::<S>(&transcript))
-            .map(|((input, output), weight)| input * (weight * self.s) - output * (weight * c))
-            .sum();
+        let terms = pairs(*public, ios).zip(weights::<S>(&transcript)).flat_map(
+            |((input, output), weight)| [(input, weight * self.s), (output, -(weight * c))],
+        );
+        let commitment = linear_combination::<S>(terms);
         if challenge::<S>(transcript, commitment) != self.c {
             return Err(Error::VerificationFailure);
         }

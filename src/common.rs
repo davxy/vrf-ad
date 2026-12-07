@@ -99,6 +99,39 @@ pub(crate) fn scalar_from_le_bytes<S: Suite>(bytes: &[u8]) -> Scalar<S> {
     })
 }
 
+/// Maximum length of the integer of a scalar, in bytes.
+pub(crate) const MAX_INTEGER_LEN: usize = 64;
+
+/// The integer of `scalar` as little-endian bytes. `ff` leaves the byte
+/// order of `to_repr` to the implementation, so `ONE` gives it.
+pub(crate) fn scalar_to_le_bytes<F: PrimeField>(scalar: &F) -> [u8; MAX_INTEGER_LEN] {
+    let len = const {
+        assert!(
+            F::NUM_BITS as usize <= 8 * MAX_INTEGER_LEN,
+            "the integer of a scalar must go into MAX_INTEGER_LEN bytes"
+        );
+        (F::NUM_BITS as usize).div_ceil(8)
+    };
+    repr_to_le_bytes(scalar.to_repr().as_ref(), F::ONE.to_repr().as_ref(), len)
+        .expect("to_repr of the scalar must be a little- or big-endian integer")
+}
+
+/// The `len` low bytes of the integer `repr`, in the byte order of `one`.
+/// `None` if `one` is not 1 in one of the two byte orders.
+fn repr_to_le_bytes(repr: &[u8], one: &[u8], len: usize) -> Option<[u8; MAX_INTEGER_LEN]> {
+    let is_zero = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0);
+    let mut bytes = [0; MAX_INTEGER_LEN];
+    match one {
+        [1, high @ ..] if is_zero(high) => bytes[..len].copy_from_slice(&repr[..len]),
+        [high @ .., 1] if is_zero(high) => {
+            bytes[..len].copy_from_slice(&repr[repr.len() - len..]);
+            bytes[..len].reverse();
+        }
+        _ => return None,
+    }
+    Some(bytes)
+}
+
 /// Deterministic nonce for `secret` and the input in `transcript`. With `e` =
 /// 64 bytes of `XOF(input || Tag::NonceExpand || secret)`, the nonce is
 /// `XOF(input || Tag::Nonce || e)`, reduced.
@@ -214,6 +247,60 @@ mod tests {
             scalar_from_le_bytes::<TestSuite>(&[0xff; 12]),
             Scalar::<TestSuite>::from((1 << 35) - 1)
         );
+    }
+
+    #[derive(PrimeField)]
+    #[PrimeFieldModulus = "2305843009213693951"]
+    #[PrimeFieldGenerator = "37"]
+    #[PrimeFieldReprEndianness = "big"]
+    struct BigEndianToy([u64; 1]);
+
+    /// Straus reads the bits of each scalar from these bytes, and `ff`
+    /// leaves the byte order of `to_repr` to the implementation. A wrong
+    /// bit gives a wrong commitment. `p - 1` has each bit but the lowest.
+    #[test]
+    fn scalar_bytes_do_not_depend_on_repr_order() {
+        let expected = |value: u64| {
+            let mut bytes = [0; MAX_INTEGER_LEN];
+            bytes[..8].copy_from_slice(&value.to_le_bytes());
+            bytes
+        };
+        for value in (0..61)
+            .map(|bit| 1 << bit)
+            .chain([0, 0x0201, (1 << 61) - 2])
+        {
+            let little = Scalar::<TestSuite>::from(value);
+            assert_eq!(scalar_to_le_bytes(&little), expected(value), "{value:#x}");
+            let big = BigEndianToy::from(value);
+            assert_eq!(scalar_to_le_bytes(&big), expected(value), "{value:#x}");
+        }
+    }
+
+    /// `to_repr` can be longer than the integer: the Ed448 scalar has 57
+    /// bytes for 446 bits. The extra bytes are high bytes, so they are at
+    /// the end of a little-endian and at the start of a big-endian `repr`.
+    #[test]
+    fn long_repr_gives_the_low_bytes() {
+        let mut expected = [0; MAX_INTEGER_LEN];
+        expected[..3].copy_from_slice(&[1, 2, 3]);
+        assert_eq!(
+            repr_to_le_bytes(&[1, 2, 3, 0], &[1, 0, 0, 0], 3),
+            Some(expected)
+        );
+        assert_eq!(
+            repr_to_le_bytes(&[0, 3, 2, 1], &[0, 0, 0, 1], 3),
+            Some(expected)
+        );
+    }
+
+    /// Bytes that are not an integer in one byte order give wrong bits, so
+    /// the conversion must stop. `ONE` must have the byte 1 at one end and
+    /// zeros in each other byte.
+    #[test]
+    fn other_repr_order_is_rejected() {
+        for one in [[1, 0, 0, 1], [2, 0, 0, 0], [0, 0, 0, 2], [0, 1, 0, 0]] {
+            assert_eq!(repr_to_le_bytes(&[0; 4], &one, 4), None, "{one:?}");
+        }
     }
 
     /// The suite identifier separates the hashes of two suites with the same

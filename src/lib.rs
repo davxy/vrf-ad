@@ -18,6 +18,7 @@ mod hash_to_curve;
 mod io;
 mod public;
 mod secret;
+mod straus;
 pub mod suites;
 pub mod tiny;
 #[cfg(feature = "bandersnatch")]
@@ -99,9 +100,10 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::{MAX_INTEGER_LEN, scalar_to_le_bytes};
     use core::marker::PhantomData;
     use digest::Update;
-    use group::ff::Field;
+    use group::ff::{Field, PrimeField};
 
     /// Run the generic tests of the `Suite` trait for a suite.
     macro_rules! suite_tests {
@@ -111,6 +113,7 @@ mod tests {
                 suite_value_has_value_traits,
                 scalar_is_erasable,
                 xof_is_a_function_and_forks,
+                scalar_bytes_follow_is_odd,
             );
         };
         ($suite:ty: $($name:ident),* $(,)?) => {$(
@@ -164,6 +167,28 @@ mod tests {
         fork.update(b"tag");
         assert_eq!(output(fork), output(absorb(&[b"statement", b"tag"])));
         assert_ne!(output(absorb(&[b"statement", b"tag"])), output(statement));
+    }
+
+    /// Straus reads the bits of the scalars from `scalar_to_le_bytes`, which
+    /// trusts the byte order that `to_repr` gives for `ONE`. `is_odd` and
+    /// `TWO_INV` give the bits of the integer with no assumption on `to_repr`.
+    pub(crate) fn scalar_bytes_follow_is_odd<S: Suite>() {
+        let large = -Scalar::<S>::from(0x5eed).invert().unwrap();
+        for scalar in [
+            Scalar::<S>::ZERO,
+            Scalar::<S>::ONE,
+            -Scalar::<S>::ONE,
+            large,
+        ] {
+            let mut rest = scalar;
+            let mut expected = [0; MAX_INTEGER_LEN];
+            for bit in 0..Scalar::<S>::NUM_BITS as usize {
+                let odd = rest.is_odd().unwrap_u8();
+                expected[bit / 8] |= odd << (bit % 8);
+                rest = (rest - Scalar::<S>::from(u64::from(odd))) * Scalar::<S>::TWO_INV;
+            }
+            assert_eq!(scalar_to_le_bytes(&scalar), expected);
+        }
     }
 
     mod toy {
