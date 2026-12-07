@@ -20,6 +20,41 @@ pub(crate) enum Tag {
     HashToCurve = 0x60,
 }
 
+/// XOF state of the schemes. It starts with `SUITE_ID`.
+#[derive(Clone)]
+pub(crate) struct Transcript<S: Suite>(S::Xof);
+
+impl<S: Suite> Transcript<S> {
+    pub(crate) fn new() -> Self {
+        Self(S::Xof::default().chain(S::SUITE_ID))
+    }
+
+    pub(crate) fn tag(&mut self, tag: Tag) {
+        self.0.update(&[tag as u8]);
+    }
+
+    pub(crate) fn absorb(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub(crate) fn absorb_element(&mut self, element: &Element<S>) {
+        self.0.update(element.to_bytes().as_ref());
+    }
+
+    /// Absorb a length or a count as a 64-bit little-endian integer.
+    pub(crate) fn absorb_len(&mut self, len: usize) {
+        self.0.update(&(len as u64).to_le_bytes());
+    }
+
+    pub(crate) fn squeeze(self, out: &mut [u8]) {
+        self.0.finalize_xof_into(out);
+    }
+
+    pub(crate) fn reader(self) -> <S::Xof as ExtendableOutput>::Reader {
+        self.0.finalize_xof()
+    }
+}
+
 /// Maximum number of bytes that give one scalar.
 const MAX_SCALAR_LEN: usize = 128;
 
@@ -54,10 +89,13 @@ pub(crate) fn scalar_from_le_bytes<S: Suite>(bytes: &[u8]) -> Scalar<S> {
     })
 }
 
-/// Deterministic nonce for `secret` and the input in `xof`. With `e` = 64
-/// bytes of `XOF(input || Tag::NonceExpand || secret)`, the nonce is
+/// Deterministic nonce for `secret` and the input in `transcript`. With `e` =
+/// 64 bytes of `XOF(input || Tag::NonceExpand || secret)`, the nonce is
 /// `XOF(input || Tag::Nonce || e)`, reduced.
-pub(crate) fn nonce<S: Suite>(secret: &SecretScalar<S>, mut xof: S::Xof) -> SecretScalar<S> {
+pub(crate) fn nonce<S: Suite>(
+    secret: &SecretScalar<S>,
+    mut transcript: Transcript<S>,
+) -> SecretScalar<S> {
     let scalar_len = const {
         assert!(
             scalar_len::<S>() <= MAX_SCALAR_LEN,
@@ -67,18 +105,18 @@ pub(crate) fn nonce<S: Suite>(secret: &SecretScalar<S>, mut xof: S::Xof) -> Secr
     };
     let mut secret_bytes = secret.expose_secret().to_repr();
     let mut expanded_secret = [0; 64];
-    xof.clone()
-        .chain([Tag::NonceExpand as u8])
-        .chain(secret_bytes.as_ref())
-        .finalize_xof_into(&mut expanded_secret);
+    let mut expansion = transcript.clone();
+    expansion.tag(Tag::NonceExpand);
+    expansion.absorb(secret_bytes.as_ref());
+    expansion.squeeze(&mut expanded_secret);
     secret_bytes.as_mut().zeroize();
 
-    xof.update(&[Tag::Nonce as u8]);
-    xof.update(&expanded_secret);
+    transcript.tag(Tag::Nonce);
+    transcript.absorb(&expanded_secret);
     expanded_secret.zeroize();
     let mut uniform_bytes = [0; MAX_SCALAR_LEN];
     let uniform_bytes = &mut uniform_bytes[..scalar_len];
-    xof.finalize_xof_into(uniform_bytes);
+    transcript.squeeze(uniform_bytes);
     let nonce = SecretScalar::new(scalar_from_le_bytes::<S>(uniform_bytes));
     uniform_bytes.zeroize();
     nonce
@@ -97,32 +135,33 @@ pub(crate) fn pairs<S: Suite>(
     )
 }
 
-/// XOF of a statement: `SUITE_ID || scheme || n || I_1 || O_1 .. I_n || O_n
-/// || len(ad) || ad`, with the `n` pairs of [`pairs`]. `n` and `len(ad)` are
-/// 64-bit little-endian integers.
-pub(crate) fn transcript<S: Suite>(
+/// Transcript of a statement: `SUITE_ID || scheme || n || I_1 || O_1 .. I_n
+/// || O_n || len(ad) || ad`, with the `n` pairs of [`pairs`].
+pub(crate) fn statement<S: Suite>(
     scheme: Tag,
     public: PublicKey<S>,
     ios: &[IoPair<S>],
     ad: &[u8],
-) -> S::Xof {
-    let count = 1 + ios.len() as u64;
-    let mut xof = S::Xof::default()
-        .chain(S::SUITE_ID)
-        .chain([scheme as u8])
-        .chain(count.to_le_bytes());
+) -> Transcript<S> {
+    let mut transcript = Transcript::new();
+    transcript.tag(scheme);
+    transcript.absorb_len(1 + ios.len());
     for (input, output) in pairs(public, ios) {
-        xof.update(input.to_bytes().as_ref());
-        xof.update(output.to_bytes().as_ref());
+        transcript.absorb_element(&input);
+        transcript.absorb_element(&output);
     }
-    xof.chain((ad.len() as u64).to_le_bytes()).chain(ad)
+    transcript.absorb_len(ad.len());
+    transcript.absorb(ad);
+    transcript
 }
 
 /// Weights of the pairs of a statement: 1, then each next `SECURITY_LEN`
 /// bytes of `XOF(statement || Tag::Delinearize)`, reduced.
-pub(crate) fn weights<S: Suite>(xof: &S::Xof) -> impl Iterator<Item = Scalar<S>> {
+pub(crate) fn weights<S: Suite>(transcript: &Transcript<S>) -> impl Iterator<Item = Scalar<S>> {
     let len = const { security_len::<S>() };
-    let mut reader = xof.clone().chain([Tag::Delinearize as u8]).finalize_xof();
+    let mut transcript = transcript.clone();
+    transcript.tag(Tag::Delinearize);
+    let mut reader = transcript.reader();
     iter::once(Scalar::<S>::ONE).chain(iter::repeat_with(move || {
         let mut bytes = [0; MAX_SECURITY_LEN];
         reader.read(&mut bytes[..len]);
@@ -133,12 +172,15 @@ pub(crate) fn weights<S: Suite>(xof: &S::Xof) -> impl Iterator<Item = Scalar<S>>
 /// Challenge for the commitment `R` of a proof: `SECURITY_LEN` bytes of
 /// `XOF(statement || Tag::Challenge || R)`, then zeros. The bytes are a
 /// little-endian integer below the order.
-pub(crate) fn challenge<S: Suite>(xof: S::Xof, commitment: Element<S>) -> [u8; MAX_SECURITY_LEN] {
+pub(crate) fn challenge<S: Suite>(
+    mut transcript: Transcript<S>,
+    commitment: Element<S>,
+) -> [u8; MAX_SECURITY_LEN] {
     let len = const { security_len::<S>() };
     let mut challenge = [0; MAX_SECURITY_LEN];
-    xof.chain([Tag::Challenge as u8])
-        .chain(commitment.to_bytes())
-        .finalize_xof_into(&mut challenge[..len]);
+    transcript.tag(Tag::Challenge);
+    transcript.absorb_element(&commitment);
+    transcript.squeeze(&mut challenge[..len]);
     challenge
 }
 
@@ -146,6 +188,7 @@ pub(crate) fn challenge<S: Suite>(xof: S::Xof, commitment: Element<S>) -> [u8; M
 mod tests {
     use super::*;
     use crate::testing::TestSuite;
+    use shake::Shake256;
 
     /// The XOF bytes of a key or of a nonce are a little-endian integer
     /// modulo the order, on each backend. Another reading gives another key
@@ -161,5 +204,18 @@ mod tests {
             scalar_from_le_bytes::<TestSuite>(&[0xff; 12]),
             Scalar::<TestSuite>::from((1 << 35) - 1)
         );
+    }
+
+    /// The suite identifier separates the hashes of two suites with the same
+    /// XOF. Thus each transcript must start with it, with no other frame.
+    #[test]
+    fn transcript_starts_with_suite_id() {
+        let mut ours = [0; 32];
+        Transcript::<TestSuite>::new().squeeze(&mut ours);
+        let mut expected = [0; 32];
+        Shake256::default()
+            .chain(TestSuite::SUITE_ID)
+            .finalize_xof_into(&mut expected);
+        assert_eq!(ours, expected);
     }
 }

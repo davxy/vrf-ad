@@ -1,9 +1,8 @@
 //! Secret keys and secret scalars.
 
-use crate::common::{nonce, scalar_from_le_bytes};
+use crate::common::{Transcript, nonce, scalar_from_le_bytes};
 use crate::{Element, Error, Input, IoPair, Output, PublicKey, Scalar, Suite};
 use core::fmt;
-use digest::Update;
 use group::Group;
 use rand_core::CryptoRng;
 use subtle::ConstantTimeEq;
@@ -88,11 +87,12 @@ impl<S: Suite> SecretKey<S> {
         // The scalar is zero with a probability of about 1 / order.
         let key = (0..=u8::MAX)
             .find_map(|counter| {
-                let mut xof = S::Xof::default().chain(S::SUITE_ID).chain(seed.as_slice());
+                let mut transcript = Transcript::new();
+                transcript.absorb(&seed);
                 if counter > 0 {
-                    xof.update(&[counter]);
+                    transcript.absorb(&[counter]);
                 }
-                Self::from_secret(nonce::<S>(&secret, xof)).ok()
+                Self::from_secret(nonce::<S>(&secret, transcript)).ok()
             })
             .expect("one of 256 nonces is not zero");
         seed.zeroize();

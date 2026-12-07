@@ -1,8 +1,7 @@
 //! VRF inputs and outputs.
 
-use crate::common::Tag;
+use crate::common::{Tag, Transcript};
 use crate::{Element, Error, Suite};
-use digest::{ExtendableOutput, Update};
 use group::{Group, GroupEncoding};
 
 /// VRF input: the hash of the input data, not the identity.
@@ -63,12 +62,11 @@ impl<S: Suite> Output<S> {
     /// The random value of the output: `N` bytes of the XOF of
     /// `SUITE_ID || 0x20 || self.to_bytes()`.
     pub fn hash<const N: usize>(&self) -> [u8; N] {
+        let mut transcript = Transcript::<S>::new();
+        transcript.tag(Tag::OutputHash);
+        transcript.absorb_element(&self.0);
         let mut hash = [0; N];
-        S::Xof::default()
-            .chain(S::SUITE_ID)
-            .chain([Tag::OutputHash as u8])
-            .chain(self.to_bytes())
-            .finalize_xof_into(&mut hash);
+        transcript.squeeze(&mut hash);
         hash
     }
 }

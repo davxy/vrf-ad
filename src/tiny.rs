@@ -3,7 +3,7 @@
 //! I/O pairs and the pair `(G, Y)` of the key into one pair.
 
 use crate::common::{
-    MAX_SECURITY_LEN, Tag, challenge, nonce, pairs, scalar_from_le_bytes, transcript, weights,
+    MAX_SECURITY_LEN, Tag, challenge, nonce, pairs, scalar_from_le_bytes, statement, weights,
 };
 use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, Suite};
 use group::ff::PrimeField;
@@ -26,13 +26,13 @@ impl<S: Suite> Proof<S> {
         secret: &SecretKey<S>,
     ) -> Self {
         let (public, ios) = (secret.public_key(), ios.as_ref());
-        let xof = transcript(Tag::TinyVrf, public, ios, ad.as_ref());
-        let nonce = nonce::<S>(secret.scalar(), xof.clone());
+        let transcript = statement(Tag::TinyVrf, public, ios, ad.as_ref());
+        let nonce = nonce::<S>(secret.scalar(), transcript.clone());
         let merged_input: Element<S> = pairs(public, ios)
-            .zip(weights::<S>(&xof))
+            .zip(weights::<S>(&transcript))
             .map(|((input, _), weight)| input * weight)
             .sum();
-        let c = challenge::<S>(xof, nonce.mul_element(merged_input));
+        let c = challenge::<S>(transcript, nonce.mul_element(merged_input));
         let s = nonce.response(
             scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]),
             secret.scalar(),
@@ -49,13 +49,13 @@ impl<S: Suite> Proof<S> {
         public: &PublicKey<S>,
     ) -> Result<(), Error> {
         let ios = ios.as_ref();
-        let xof = transcript(Tag::TinyVrf, *public, ios, ad.as_ref());
+        let transcript = statement(Tag::TinyVrf, *public, ios, ad.as_ref());
         let c = scalar_from_le_bytes::<S>(&self.c[..S::SECURITY_LEN]);
         let commitment: Element<S> = pairs(*public, ios)
-            .zip(weights::<S>(&xof))
+            .zip(weights::<S>(&transcript))
             .map(|((input, output), weight)| input * (weight * self.s) - output * (weight * c))
             .sum();
-        if challenge::<S>(xof, commitment) != self.c {
+        if challenge::<S>(transcript, commitment) != self.c {
             return Err(Error::VerificationFailure);
         }
         Ok(())
@@ -190,10 +190,10 @@ mod tests {
             },
         ];
 
-        let xof = transcript::<TestSuite>(Tag::TinyVrf, public, &forged, AD);
+        let transcript = statement::<TestSuite>(Tag::TinyVrf, public, &forged, AD);
         let nonce = Scalar::<TestSuite>::from(7);
         let unweighted_input: ToyGroup = pairs(public, &forged).map(|(input, _)| input).sum();
-        let c = challenge::<TestSuite>(xof, unweighted_input * nonce);
+        let c = challenge::<TestSuite>(transcript, unweighted_input * nonce);
         let s = nonce + scalar_from_le_bytes::<TestSuite>(&c[..TestSuite::SECURITY_LEN]) * scalar;
         assert_eq!(
             Proof { c, s }.verify(forged, AD, &public),
