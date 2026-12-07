@@ -1,8 +1,7 @@
 //! VRF inputs and outputs.
 
-use crate::common::Tag;
+use crate::common::{Tag, Transcript};
 use crate::{Element, Error, Suite};
-use digest::{ExtendableOutput, Update};
 use group::{Group, GroupEncoding};
 
 /// VRF input: the hash of the input data, not the identity.
@@ -63,12 +62,11 @@ impl<S: Suite> Output<S> {
     /// The random value of the output: `N` bytes of the XOF of
     /// `SUITE_ID || 0x20 || self.to_bytes()`.
     pub fn hash<const N: usize>(&self) -> [u8; N] {
+        let mut transcript = Transcript::<S>::new();
+        transcript.tag(Tag::OutputHash);
+        transcript.absorb_element(&self.0);
         let mut hash = [0; N];
-        S::Xof::default()
-            .chain(S::SUITE_ID)
-            .chain([Tag::OutputHash as u8])
-            .chain(self.to_bytes())
-            .finalize_xof_into(&mut hash);
+        transcript.squeeze(&mut hash);
         hash
     }
 }
@@ -80,6 +78,12 @@ pub struct IoPair<S: Suite> {
     pub input: Input<S>,
     /// Output: the input times the secret scalar.
     pub output: Output<S>,
+}
+
+impl<S: Suite> AsRef<[IoPair<S>]> for IoPair<S> {
+    fn as_ref(&self) -> &[IoPair<S>] {
+        core::slice::from_ref(self)
+    }
 }
 
 #[cfg(test)]
@@ -144,5 +148,16 @@ mod tests {
         let hash = |element: ToyGroup| Output::<TestSuite>::from_element(element).unwrap().hash();
         let generator_hash: [u8; 32] = hash(ToyGroup::generator());
         assert_ne!(generator_hash, hash(ToyGroup::generator().double()));
+    }
+
+    /// A prover takes `impl AsRef<[IoPair]>`, so one pair must be the
+    /// statement with this pair. With an empty slice, the proof and its
+    /// verification both leave out the pair, and the proof still verifies.
+    #[test]
+    fn pair_is_a_slice_of_one_pair() {
+        let input = Input::<TestSuite>::new(b"data").unwrap();
+        let output = Output::<TestSuite>::from_element(ToyGroup::generator()).unwrap();
+        let pair = IoPair { input, output };
+        assert_eq!(pair.as_ref(), &[pair]);
     }
 }

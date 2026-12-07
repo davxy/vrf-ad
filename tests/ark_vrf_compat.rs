@@ -10,6 +10,8 @@
 //! - `SecretKey::from_seed`: the scalar and the public key. The derivation
 //!   uses the nonce function of the proofs.
 //! - `Input::new`, `SecretKey::io_pair` and `Output::hash`.
+//! - Tiny VRF: the proof bytes with zero to three I/O pairs, and the
+//!   verification of the proofs of the other library.
 //!
 //! Tested for the group, which v1 and v2 share:
 //!
@@ -22,6 +24,8 @@
 //!   moduli, and pseudo-random strings.
 //! - The same strings as a public key and as an output, with the ark-vrf
 //!   `PublicKey` and `Output` decoders.
+//! - The strings that each library accepts as a Tiny VRF proof, with the
+//!   scalar strings as `s`.
 //!
 //! Not tested:
 //!
@@ -29,7 +33,9 @@
 //!   test checks that it is `from_seed` of 32 bytes of the RNG, as in ark-vrf.
 //! - `Input::new` of data that hashes to the identity: no such data is known.
 //!   A unit test checks the rejection with a toy suite.
-//! - The nonce of a proof, challenge, prove and verify. This crate does not
+//! - A Tiny VRF proof with trailing bytes: ark-vrf accepts it, and this
+//!   crate rejects it.
+//! - Thin, Pedersen and Ring VRF, and the hedged nonce. This crate does not
 //!   have them yet.
 
 #![cfg(feature = "bandersnatch")]
@@ -45,7 +51,7 @@ use std::collections::BTreeSet;
 use vrf_ad::suites::bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
-use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite};
+use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, tiny};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
@@ -145,6 +151,56 @@ fn io_pairs_agree<S: Suite, A: ark_vrf::Suite>() {
     }
 }
 
+/// The two libraries must give the same proof bytes, because the proof is
+/// deterministic, and each must verify the proofs of the other. The pair
+/// counts go from none, a proof of the key alone, to more than one, where
+/// the weights merge the pairs.
+fn tiny_proofs_agree<S: Suite, A: ark_vrf::Suite>() {
+    for seed in [[0; 32], [0xff; 32]] {
+        let ours = SecretKey::<S>::from_seed(seed);
+        let theirs = ark_vrf::SecretKey::<A>::from_seed(seed);
+        let inputs: Vec<_> = (0..3).map(pattern).collect();
+        let our_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| ours.io_pair(Input::new(data).unwrap()))
+            .collect();
+        let their_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| theirs.io_pair(ark_vrf::Input::new(data).unwrap()))
+            .collect();
+
+        for count in 0..=inputs.len() {
+            for ad in [vec![], pattern(200)] {
+                let context = format!("seed {seed:02x?}, {count} pairs, ad length {}", ad.len());
+                let our_ios = &our_ios[..count];
+                let their_ios = &their_ios[..count];
+
+                let our_proof = tiny::Proof::<S>::prove(our_ios, &ad, &ours);
+                let mut our_bytes = vec![0; tiny::Proof::<S>::encoded_len()];
+                our_proof.encode(&mut our_bytes).unwrap();
+                let their_bytes =
+                    ark_bytes(&ark_vrf::tiny::Proof::<A>::prove(their_ios, &ad, &theirs));
+                assert_eq!(our_bytes, their_bytes, "{context}");
+
+                let their_proof = tiny::Proof::<S>::decode(&their_bytes).unwrap();
+                assert_eq!(
+                    their_proof.verify(our_ios, &ad, &ours.public_key()),
+                    Ok(()),
+                    "{context}"
+                );
+                let our_proof =
+                    ark_vrf::tiny::Proof::<A>::deserialize_compressed(&our_bytes[..]).unwrap();
+                assert!(
+                    our_proof
+                        .verify(their_ios, &ad, &theirs.public_key())
+                        .is_ok(),
+                    "{context}"
+                );
+            }
+        }
+    }
+}
+
 /// Each challenge, nonce and output hash of a scheme is an output of the
 /// XOF. The transcript of an ark-vrf suite with an empty label is its XOF
 /// with no frame. The input lengths go across the SHA-512 block length, and
@@ -199,6 +255,11 @@ macro_rules! suite_tests {
             #[test]
             fn io_pairs_agree() {
                 super::io_pairs_agree::<$ours, $theirs>();
+            }
+
+            #[test]
+            fn tiny_proofs_agree() {
+                super::tiny_proofs_agree::<$ours, $theirs>();
             }
         }
     };
@@ -395,22 +456,26 @@ fn public_key_and_output_decoders_agree() {
     }
 }
 
+/// Strings of 32 bytes, below and above the order.
+fn scalar_strings() -> impl Iterator<Item = Vec<u8>> {
+    let [order, order_next] = modulus_and_next(ArkScalar::MODULUS);
+    let minus_one = -ArkScalar::from(1u64);
+    [ArkScalar::from(0u64), ArkScalar::from(1u64), minus_one]
+        .into_iter()
+        .flat_map(|scalar| bit_flips(ark_bytes(&scalar)))
+        .chain([order, order_next, vec![0xff; 32]])
+        .chain(random_strings(64))
+}
+
 /// The scalar decoder of this crate must accept the same strings as the
 /// scalar decoder of an ark-vrf proof, for the reason of
 /// `element_decoders_agree`.
 #[test]
 fn scalar_decoders_agree() {
-    let [order, order_next] = modulus_and_next(ArkScalar::MODULUS);
-    let minus_one = -ArkScalar::from(1u64);
-    let strings = [ArkScalar::from(0u64), ArkScalar::from(1u64), minus_one]
-        .into_iter()
-        .flat_map(|scalar| bit_flips(ark_bytes(&scalar)))
-        .chain([order.clone(), order_next, vec![0xff; 32]])
-        .chain(random_strings(64));
-
+    let [order, _] = modulus_and_next(ArkScalar::MODULUS);
     let generator = ark_bytes(&<ArkSuite as ark_vrf::Suite>::GENERATOR);
     let mut below_order = BTreeSet::new();
-    for bytes in strings {
+    for bytes in scalar_strings() {
         let ours = BandersnatchScalar::from_repr(bytes.as_slice().try_into().unwrap());
         assert_eq!(
             bool::from(ours.is_some()),
@@ -420,4 +485,26 @@ fn scalar_decoders_agree() {
         below_order.insert(bytes.iter().rev().lt(order.iter().rev()));
     }
     assert_eq!(below_order, BTreeSet::from([false, true]));
+}
+
+/// A Tiny VRF proof that one library decodes and the other rejects verifies
+/// only in one of them. Each string of `SECURITY_LEN` bytes is a challenge
+/// in the two libraries, so the strings change mostly `s`.
+#[test]
+fn tiny_proof_decoders_agree() {
+    let challenge_len = BandersnatchSha512Ell2::SECURITY_LEN;
+    let challenges = [vec![0; challenge_len], vec![0xff; challenge_len]]
+        .into_iter()
+        .chain(random_strings(2).map(|bytes| bytes[..challenge_len].to_vec()));
+    let mut accepted = BTreeSet::new();
+    for challenge in challenges {
+        for s in scalar_strings() {
+            let bytes = [challenge.as_slice(), &s].concat();
+            let ours = tiny::Proof::<BandersnatchSha512Ell2>::decode(&bytes);
+            let theirs = ark_vrf::tiny::Proof::<ArkSuite>::deserialize_compressed(&bytes[..]);
+            assert_eq!(ours.is_ok(), theirs.is_ok(), "{bytes:02x?}");
+            accepted.insert(ours.is_ok());
+        }
+    }
+    assert_eq!(accepted, BTreeSet::from([false, true]));
 }
