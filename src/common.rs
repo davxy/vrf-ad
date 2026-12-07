@@ -1,0 +1,84 @@
+//! Hash functions of the schemes.
+
+use crate::{Scalar, SecretScalar, Suite};
+use digest::{ExtendableOutput, Update};
+use group::ff::{Field, PrimeField};
+use zeroize::Zeroize;
+
+/// Domain separation tags. Each hash absorbs its tag as one byte.
+#[repr(u8)]
+pub(crate) enum Tag {
+    NonceExpand = 0x10,
+    Nonce = 0x11,
+    #[cfg(feature = "bandersnatch")]
+    HashToCurve = 0x60,
+}
+
+/// Maximum number of bytes that give one scalar.
+const MAX_SCALAR_LEN: usize = 128;
+
+/// Number of bytes that give one scalar with a bias of at most
+/// `2^-(8 * SECURITY_LEN)`.
+const fn scalar_len<S: Suite>() -> usize {
+    (Scalar::<S>::NUM_BITS as usize + 8 * S::SECURITY_LEN).div_ceil(8)
+}
+
+/// The little-endian integer of `bytes`, modulo the order of the group.
+pub(crate) fn scalar_from_le_bytes<S: Suite>(bytes: &[u8]) -> Scalar<S> {
+    let radix = Scalar::<S>::from(256);
+    bytes.iter().rev().fold(Scalar::<S>::ZERO, |scalar, byte| {
+        scalar * radix + Scalar::<S>::from(u64::from(*byte))
+    })
+}
+
+/// Deterministic nonce for `secret` and the input in `xof`. With `e` = 64
+/// bytes of `XOF(input || Tag::NonceExpand || secret)`, the nonce is
+/// `XOF(input || Tag::Nonce || e)`, reduced.
+pub(crate) fn nonce<S: Suite>(secret: &SecretScalar<S>, mut xof: S::Xof) -> SecretScalar<S> {
+    let scalar_len = const {
+        assert!(
+            scalar_len::<S>() <= MAX_SCALAR_LEN,
+            "the bytes of one scalar must go into the buffer"
+        );
+        scalar_len::<S>()
+    };
+    let mut secret_bytes = secret.expose_secret().to_repr();
+    let mut expanded_secret = [0; 64];
+    xof.clone()
+        .chain([Tag::NonceExpand as u8])
+        .chain(secret_bytes.as_ref())
+        .finalize_xof_into(&mut expanded_secret);
+    secret_bytes.as_mut().zeroize();
+
+    xof.update(&[Tag::Nonce as u8]);
+    xof.update(&expanded_secret);
+    expanded_secret.zeroize();
+    let mut uniform_bytes = [0; MAX_SCALAR_LEN];
+    let uniform_bytes = &mut uniform_bytes[..scalar_len];
+    xof.finalize_xof_into(uniform_bytes);
+    let nonce = SecretScalar::new(scalar_from_le_bytes::<S>(uniform_bytes));
+    uniform_bytes.zeroize();
+    nonce
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestSuite;
+
+    /// The XOF bytes of a key or of a nonce are a little-endian integer
+    /// modulo the order, on each backend. Another reading gives another key
+    /// from the same seed. The second input is longer than a scalar of the
+    /// toy group, and `2^96 = 2^35` modulo `2^61 - 1`.
+    #[test]
+    fn bytes_are_little_endian_modulo_order() {
+        assert_eq!(
+            scalar_from_le_bytes::<TestSuite>(&[1, 2]),
+            Scalar::<TestSuite>::from(0x0201)
+        );
+        assert_eq!(
+            scalar_from_le_bytes::<TestSuite>(&[0xff; 12]),
+            Scalar::<TestSuite>::from((1 << 35) - 1)
+        );
+    }
+}

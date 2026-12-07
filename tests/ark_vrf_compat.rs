@@ -7,6 +7,8 @@
 //! - `hash_to_group` against `data_to_point`.
 //! - `Suite::Xof` against the ark-vrf transcript with an empty label,
 //!   through `absorb_raw` and `squeeze_raw`.
+//! - `SecretKey::from_seed`: the scalar and the public key. The derivation
+//!   uses the nonce function of the proofs.
 //!
 //! Tested for the group, which v1 and v2 share:
 //!
@@ -17,12 +19,15 @@
 //! - The strings that each library accepts as an element or a scalar, with
 //!   the decoders of an ark-vrf proof: bit flips of valid encodings, the
 //!   moduli, and pseudo-random strings.
+//! - The same strings as a public key, with the ark-vrf `PublicKey` decoder.
 //!
 //! Not tested:
 //!
-//! - Public keys, nonce, challenge, output hash, prove and verify. This
-//!   crate does not have them yet. ark-vrf rejects the identity as a public
-//!   key or an output, and the element decoder of this crate accepts it.
+//! - `SecretKey::from_rand`: ark-vrf takes an RNG of `rand_core` 0.6. A unit
+//!   test checks that it is `from_seed` of 32 bytes of the RNG, as in ark-vrf.
+//! - The nonce of a proof, challenge, output hash, prove and verify. This
+//!   crate does not have them yet. ark-vrf rejects the identity as an output,
+//!   and the element decoder of this crate accepts it.
 
 #![cfg(feature = "bandersnatch")]
 
@@ -37,7 +42,7 @@ use std::collections::BTreeSet;
 use vrf_ad::suites::bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
-use vrf_ad::{SecretScalar, Suite};
+use vrf_ad::{PublicKey, SecretKey, SecretScalar, Suite};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
@@ -75,6 +80,28 @@ fn hash_to_group_agrees<S: Suite, A: ark_vrf::Suite>() {
             ours.to_bytes().as_ref(),
             ark_bytes(&theirs),
             "data length {len}"
+        );
+    }
+}
+
+/// A user who stores only the seed must get the same key from the two
+/// libraries. The derivation uses the nonce function of the proofs.
+fn secret_keys_agree<S: Suite, A: ark_vrf::Suite>() {
+    let seeds = [[0; 32], [0xff; 32]]
+        .into_iter()
+        .chain(random_strings(16).map(|bytes| bytes.try_into().unwrap()));
+    for seed in seeds {
+        let ours = SecretKey::<S>::from_seed(seed);
+        let theirs = ark_vrf::SecretKey::<A>::from_seed(seed);
+        assert_eq!(
+            ours.scalar().expose_secret().to_repr().as_ref(),
+            ark_bytes(theirs.scalar().expose_secret()),
+            "seed {seed:02x?}"
+        );
+        assert_eq!(
+            ours.public_key().to_bytes().as_ref(),
+            ark_bytes(&theirs.public_key()),
+            "seed {seed:02x?}"
         );
     }
 }
@@ -123,6 +150,11 @@ macro_rules! suite_tests {
             #[test]
             fn xof_agrees() {
                 super::xof_agrees::<$ours, $theirs>();
+            }
+
+            #[test]
+            fn secret_keys_agree() {
+                super::secret_keys_agree::<$ours, $theirs>();
             }
         }
     };
@@ -260,11 +292,8 @@ fn point_bytes(bytes: &[u8]) -> PointBytes {
     }
 }
 
-/// A proof that one library decodes and the other rejects verifies only in
-/// one of them. Thus the element decoder of this crate must accept the same
-/// strings as the point decoder of an ark-vrf proof.
-#[test]
-fn element_decoders_agree() {
+/// Strings of 32 bytes, with each class of `PointBytes`.
+fn element_strings() -> impl Iterator<Item = Vec<u8>> {
     let identity = ark_bytes(&ArkPoint::zero());
     let generator = ark_bytes(&<ArkSuite as ark_vrf::Suite>::GENERATOR);
     let [modulus, modulus_next] = modulus_and_next(ArkBase::MODULUS);
@@ -273,17 +302,23 @@ fn element_decoders_agree() {
         bytes[31] ^= 0x80;
         bytes
     });
-    let strings = [identity.clone()]
+    [identity.clone()]
         .into_iter()
         .chain(bit_flips(identity))
         .chain(bit_flips(generator))
         .chain(unreduced)
         .chain(unreduced_with_sign_flipped)
-        .chain(random_strings(64));
+        .chain(random_strings(64))
+}
 
+/// A proof that one library decodes and the other rejects verifies only in
+/// one of them. Thus the element decoder of this crate must accept the same
+/// strings as the point decoder of an ark-vrf proof.
+#[test]
+fn element_decoders_agree() {
     let scalar = ark_bytes(&ArkScalar::from(1u64));
     let mut classes = BTreeSet::new();
-    for bytes in strings {
+    for bytes in element_strings() {
         let ours = BandersnatchPoint::from_bytes(&bytes.as_slice().try_into().unwrap());
         assert_eq!(
             bool::from(ours.is_some()),
@@ -297,6 +332,19 @@ fn element_decoders_agree() {
         classes,
         BTreeSet::from([NoCurvePoint, SecondEncoding, OutsideSubgroup, Valid])
     );
+}
+
+/// A public key that one library decodes and the other rejects gives proofs
+/// that verify only in one of them. The identity is an element, but not a
+/// public key.
+#[test]
+fn public_key_decoders_agree() {
+    for bytes in element_strings() {
+        let ours =
+            PublicKey::<BandersnatchSha512Ell2>::from_bytes(&bytes.as_slice().try_into().unwrap());
+        let theirs = ark_vrf::PublicKey::<ArkSuite>::deserialize_compressed(&bytes[..]);
+        assert_eq!(ours.is_ok(), theirs.is_ok(), "{bytes:02x?}");
+    }
 }
 
 /// The scalar decoder of this crate must accept the same strings as the

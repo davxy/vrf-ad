@@ -1,14 +1,11 @@
-//! Hash-to-curve functions of ark-vrf, for the suites on each backend.
+//! Hash-to-curve functions, for the suites on each backend.
 
 use crate::Suite;
+use crate::common::Tag;
 use digest::common::BlockSizeUser;
 use digest::typenum::Unsigned;
 use digest::{Digest, Output};
 use group::prime::PrimeGroup;
-
-/// Tag of the hash-to-curve in ark-vrf. With the suite identifier it makes
-/// the DST.
-const HASH_TO_CURVE: u8 = 0x60;
 
 /// Maximum number of bytes that give one field element.
 const MAX_ELEMENT_LEN: usize = 128;
@@ -25,9 +22,8 @@ pub trait Elligator2: PrimeGroup {
     fn map(bytes: &[u8]) -> Self;
 }
 
-/// Elligator2 hash-to-curve of ark-vrf (`hash_to_curve_ell2_xmd`) with
-/// `expand_message_xmd` of RFC 9380 and the hash `H`: the sum of
-/// [`Elligator2::map`] on two field elements.
+/// Elligator2 hash-to-curve with `expand_message_xmd` of RFC 9380 and the
+/// hash `H`: the sum of [`Elligator2::map`] on two field elements.
 ///
 /// The DST is `SUITE_ID || 0x60`.
 pub fn ell2_xmd<S, H>(data: &[u8]) -> S::Group
@@ -38,9 +34,8 @@ where
     ell2_xmd_with_pad::<S, H>(H::block_size(), data)
 }
 
-/// [`ell2_xmd`] with the `Z_pad` of arkworks 0.6
-/// (`hash_to_curve_ell2_xmd_arkworks_compat` in ark-vrf): it has the length
-/// of one field element and not of a block of `H`, so this is not
+/// [`ell2_xmd`] with the `Z_pad` of arkworks 0.6: it has the length of one
+/// field element and not of a block of `H`, so this is not
 /// `expand_message_xmd` of RFC 9380.
 pub fn ell2_xmd_element_pad<S, H>(data: &[u8]) -> S::Group
 where
@@ -80,7 +75,7 @@ where
     let finalize_with_dst = |hasher: H| {
         hasher
             .chain_update(S::SUITE_ID)
-            .chain_update([HASH_TO_CURVE, S::SUITE_ID.len() as u8 + 1])
+            .chain_update([Tag::HashToCurve as u8, S::SUITE_ID.len() as u8 + 1])
             .finalize()
     };
 
@@ -130,9 +125,9 @@ mod tests {
     }
 
     /// A backend that is not arkworks must get the field elements of arkworks,
-    /// for each field and security level, or its suite does not give the
-    /// bytes of ark-vrf. The expected values are the sums of the two elements
-    /// of `DefaultFieldHasher<Sha512, 32>` in ark-ff 0.6.0.
+    /// for each field and security level, or the same suite gives other
+    /// elements on two backends. The expected values are the sums of the two
+    /// elements of `DefaultFieldHasher<Sha512, 32>` in ark-ff 0.6.0.
     #[test]
     fn field_elements_follow_arkworks() {
         let sums = [
