@@ -10,6 +10,7 @@ use zeroize::Zeroize;
 pub(crate) enum Tag {
     NonceExpand = 0x10,
     Nonce = 0x11,
+    OutputHash = 0x20,
     #[cfg(feature = "bandersnatch")]
     HashToCurve = 0x60,
 }

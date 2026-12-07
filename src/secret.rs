@@ -1,7 +1,7 @@
 //! Secret keys and secret scalars.
 
 use crate::common::{nonce, scalar_from_le_bytes};
-use crate::{Element, Error, PublicKey, Scalar, Suite};
+use crate::{Element, Error, Input, IoPair, Output, PublicKey, Scalar, Suite};
 use core::fmt;
 use digest::Update;
 use group::Group;
@@ -109,6 +109,21 @@ impl<S: Suite> SecretKey<S> {
     pub fn public_key(&self) -> PublicKey<S> {
         self.public
     }
+
+    /// The VRF output of `input`.
+    pub fn output(&self, input: Input<S>) -> Output<S> {
+        // Not the identity: the group has prime order, and neither factor is
+        // zero or the identity.
+        Output(self.scalar.mul_element(input.into_element()))
+    }
+
+    /// The VRF input and output of `input`.
+    pub fn io_pair(&self, input: Input<S>) -> IoPair<S> {
+        IoPair {
+            input,
+            output: self.output(input),
+        }
+    }
 }
 
 impl<S: Suite> PartialEq for SecretKey<S> {
@@ -165,6 +180,26 @@ mod tests {
         assert_eq!(
             key.public_key().into_element(),
             ToyGroup::generator() * scalar
+        );
+    }
+
+    /// A verifier checks a proof against `output = scalar * input`, so a key
+    /// must give no other output.
+    #[test]
+    fn output_is_input_times_scalar() {
+        let scalar = Scalar::<TestSuite>::from(0x5eed);
+        let key = SecretKey::<TestSuite>::from_scalar(scalar).unwrap();
+        let input = Input::<TestSuite>::new(b"data").unwrap();
+        assert_eq!(
+            key.output(input).into_element(),
+            input.into_element() * scalar
+        );
+        assert_eq!(
+            key.io_pair(input),
+            IoPair {
+                input,
+                output: key.output(input)
+            }
         );
     }
 

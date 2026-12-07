@@ -9,6 +9,7 @@
 //!   through `absorb_raw` and `squeeze_raw`.
 //! - `SecretKey::from_seed`: the scalar and the public key. The derivation
 //!   uses the nonce function of the proofs.
+//! - `Input::new`, `SecretKey::io_pair` and `Output::hash`.
 //!
 //! Tested for the group, which v1 and v2 share:
 //!
@@ -19,15 +20,17 @@
 //! - The strings that each library accepts as an element or a scalar, with
 //!   the decoders of an ark-vrf proof: bit flips of valid encodings, the
 //!   moduli, and pseudo-random strings.
-//! - The same strings as a public key, with the ark-vrf `PublicKey` decoder.
+//! - The same strings as a public key and as an output, with the ark-vrf
+//!   `PublicKey` and `Output` decoders.
 //!
 //! Not tested:
 //!
 //! - `SecretKey::from_rand`: ark-vrf takes an RNG of `rand_core` 0.6. A unit
 //!   test checks that it is `from_seed` of 32 bytes of the RNG, as in ark-vrf.
-//! - The nonce of a proof, challenge, output hash, prove and verify. This
-//!   crate does not have them yet. ark-vrf rejects the identity as an output,
-//!   and the element decoder of this crate accepts it.
+//! - `Input::new` of data that hashes to the identity: no such data is known.
+//!   A unit test checks the rejection with a toy suite.
+//! - The nonce of a proof, challenge, prove and verify. This crate does not
+//!   have them yet.
 
 #![cfg(feature = "bandersnatch")]
 
@@ -42,7 +45,7 @@ use std::collections::BTreeSet;
 use vrf_ad::suites::bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
-use vrf_ad::{PublicKey, SecretKey, SecretScalar, Suite};
+use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
@@ -106,6 +109,42 @@ fn secret_keys_agree<S: Suite, A: ark_vrf::Suite>() {
     }
 }
 
+/// The application uses the hash of the output as its random value, so the
+/// two libraries must give the same output and hash for one key and one
+/// input. The input lengths go across the SHA-512 block length.
+fn io_pairs_agree<S: Suite, A: ark_vrf::Suite>() {
+    for seed in [[0; 32], [0xff; 32]] {
+        let ours = SecretKey::<S>::from_seed(seed);
+        let theirs = ark_vrf::SecretKey::<A>::from_seed(seed);
+        for len in [0, 1, 32, 200] {
+            let data = pattern(len);
+            let our_pair = ours.io_pair(Input::new(&data).unwrap());
+            let their_pair = theirs.io_pair(ark_vrf::Input::new(&data).unwrap());
+            let context = format!("seed {seed:02x?}, data length {len}");
+            assert_eq!(
+                our_pair.input.into_element().to_bytes().as_ref(),
+                ark_bytes(&their_pair.input.into_affine()),
+                "{context}"
+            );
+            assert_eq!(
+                our_pair.output.to_bytes().as_ref(),
+                ark_bytes(&their_pair.output),
+                "{context}"
+            );
+            assert_eq!(
+                our_pair.output.hash::<32>(),
+                their_pair.output.hash::<32>(),
+                "{context}"
+            );
+            assert_eq!(
+                our_pair.output.hash::<64>(),
+                their_pair.output.hash::<64>(),
+                "{context}"
+            );
+        }
+    }
+}
+
 /// Each challenge, nonce and output hash of a scheme is an output of the
 /// XOF. The transcript of an ark-vrf suite with an empty label is its XOF
 /// with no frame. The input lengths go across the SHA-512 block length, and
@@ -155,6 +194,11 @@ macro_rules! suite_tests {
             #[test]
             fn secret_keys_agree() {
                 super::secret_keys_agree::<$ours, $theirs>();
+            }
+
+            #[test]
+            fn io_pairs_agree() {
+                super::io_pairs_agree::<$ours, $theirs>();
             }
         }
     };
@@ -334,16 +378,20 @@ fn element_decoders_agree() {
     );
 }
 
-/// A public key that one library decodes and the other rejects gives proofs
-/// that verify only in one of them. The identity is an element, but not a
-/// public key.
+/// A public key or an output that one library decodes and the other rejects
+/// gives proofs that verify only in one of them. The identity is an element,
+/// but not a public key or an output.
 #[test]
-fn public_key_decoders_agree() {
+fn public_key_and_output_decoders_agree() {
     for bytes in element_strings() {
-        let ours =
-            PublicKey::<BandersnatchSha512Ell2>::from_bytes(&bytes.as_slice().try_into().unwrap());
+        let repr = bytes.as_slice().try_into().unwrap();
+        let ours = PublicKey::<BandersnatchSha512Ell2>::from_bytes(&repr);
         let theirs = ark_vrf::PublicKey::<ArkSuite>::deserialize_compressed(&bytes[..]);
-        assert_eq!(ours.is_ok(), theirs.is_ok(), "{bytes:02x?}");
+        assert_eq!(ours.is_ok(), theirs.is_ok(), "public key {bytes:02x?}");
+
+        let ours = Output::<BandersnatchSha512Ell2>::from_bytes(&repr);
+        let theirs = ark_vrf::Output::<ArkSuite>::deserialize_compressed(&bytes[..]);
+        assert_eq!(ours.is_ok(), theirs.is_ok(), "output {bytes:02x?}");
     }
 }
 

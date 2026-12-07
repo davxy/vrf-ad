@@ -13,6 +13,7 @@ mod arkworks;
 mod common;
 #[cfg(feature = "bandersnatch")]
 mod hash_to_curve;
+mod io;
 mod public;
 mod secret;
 pub mod suites;
@@ -22,6 +23,7 @@ mod xof;
 #[cfg(test)]
 mod testing;
 
+pub use io::{Input, IoPair, Output};
 pub use public::PublicKey;
 pub use secret::{SecretKey, SecretScalar};
 
