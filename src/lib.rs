@@ -12,12 +12,15 @@
 mod arkworks;
 #[cfg(feature = "bandersnatch")]
 mod hash_to_curve;
+mod secret;
 pub mod suites;
 #[cfg(feature = "bandersnatch")]
 mod xof;
 
 #[cfg(test)]
 mod testing;
+
+pub use secret::SecretScalar;
 
 use core::fmt::Debug;
 use digest::ExtendableOutput;
