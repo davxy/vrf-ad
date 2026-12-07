@@ -2,6 +2,7 @@
 name = "vrf-ad"
 version = "0.1.0"
 edition = "2024"
+autobenches = false
 
 [dependencies]
 ark-ec = { version = "0.6", default-features = false, optional = true }
@@ -20,6 +21,7 @@ zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
 ark-vrf = { version = "0.7", default-features = false, features = ["bandersnatch"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ff = { version = "0.14", default-features = false, features = ["derive"] }
 shake = { version = "0.1", default-features = false }
 
@@ -32,3 +34,13 @@ bandersnatch = [
     "dep:sha2",
 ]
 decaf448 = ["dep:ed448-goldilocks", "dep:shake"]
+
+[[bench]]
+name = "common"
+harness = false
+required-features = ["bandersnatch", "decaf448"]
+
+[[bench]]
+name = "tiny"
+harness = false
+required-features = ["bandersnatch", "decaf448"]
