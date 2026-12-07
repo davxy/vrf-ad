@@ -275,6 +275,11 @@ impl<C: ArkCurve> ArkPoint<C> {
     pub fn clear_cofactor(point: ArkAffine<C>) -> Self {
         Self(point.clear_cofactor().into())
     }
+
+    /// Wrap a point of the prime-order subgroup, with no check.
+    pub fn from_subgroup_point(point: ArkAffine<C>) -> Self {
+        Self(point.into())
+    }
 }
 
 impl<C: ArkCurve> Group for ArkPoint<C> {

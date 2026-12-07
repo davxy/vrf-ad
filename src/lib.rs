@@ -21,6 +21,7 @@ mod common;
 mod hash_to_curve;
 mod io;
 mod msm;
+pub mod pedersen;
 mod public;
 mod secret;
 pub mod suites;
@@ -106,6 +107,12 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
     fn generator_bytes() -> <Self::Group as GroupEncoding>::Repr {
         Self::Group::generator().to_bytes()
     }
+
+    /// Blinding base `B` of Pedersen VRF: the hash of `b"pedersen-blinding"`.
+    /// A suite can return a literal, so that no proof hashes it.
+    fn blinding_base() -> Self::Group {
+        Self::hash_to_group(b"pedersen-blinding")
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +134,7 @@ mod tests {
                 xof_is_a_function_and_forks,
                 scalar_bytes_follow_is_odd,
                 generator_bytes_encode_the_generator,
+                blinding_base_is_the_hash,
             );
         };
         ($suite:ty: $($name:ident),* $(,)?) => {$(
@@ -212,6 +220,13 @@ mod tests {
             S::generator_bytes().as_ref(),
             Element::<S>::generator().to_bytes().as_ref()
         );
+    }
+
+    /// Nobody knows the discrete log of a hash to the generator, and another
+    /// implementation of the suite computes the same base. A suite that
+    /// returns a literal must return this element.
+    pub(crate) fn blinding_base_is_the_hash<S: Suite>() {
+        assert_eq!(S::blinding_base(), S::hash_to_group(b"pedersen-blinding"));
     }
 
     mod toy {

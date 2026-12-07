@@ -6,7 +6,7 @@ use crate::Suite;
 use crate::arkworks::{ArkCurve, ArkPoint, ArkScalar};
 use crate::hash_to_curve;
 use crate::xof::DigestXof;
-use ark_ed_on_bls12_381_bandersnatch::{EdwardsProjective, Fr};
+use ark_ed_on_bls12_381_bandersnatch::{EdwardsAffine, EdwardsProjective, Fr};
 use ark_ff::MontFp;
 use sha2::Sha512;
 
@@ -61,6 +61,16 @@ impl Suite for BandersnatchSha512Ell2 {
     fn generator_bytes() -> [u8; 32] {
         GENERATOR_BYTES
     }
+
+    fn blinding_base() -> BandersnatchPoint {
+        const BLINDING_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "23335687741101763108036518445642207119627658113885888016488710494487028845889"
+            ),
+            MontFp!("5552214580375038693022409684979828600325210968745774080859660443337357929963"),
+        );
+        BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
+    }
 }
 
 /// Suite `Bandersnatch-SHA512-ELL2-v2`.
@@ -83,6 +93,18 @@ impl Suite for BandersnatchSha512Ell2V2 {
 
     fn generator_bytes() -> [u8; 32] {
         GENERATOR_BYTES
+    }
+
+    fn blinding_base() -> BandersnatchPoint {
+        const BLINDING_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "22118296430398992055659154342014487674511290404553062345415468198994042557513"
+            ),
+            MontFp!(
+                "18459022064371835405469327450010492648577157228683351878003831466280791690623"
+            ),
+        );
+        BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
     }
 }
 

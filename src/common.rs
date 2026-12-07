@@ -14,11 +14,16 @@ use zeroize::Zeroize;
 pub(crate) enum Tag {
     /// Statement of a Tiny VRF proof, after `SUITE_ID` ([`statement`]).
     TinyVrf = 0x00,
+    /// Statement of a Pedersen VRF proof, after `SUITE_ID` ([`statement`]).
+    PedersenVrf = 0x02,
     /// Expansion of the secret scalar into 64 bytes, after the input of [`nonce`].
     NonceExpand = 0x10,
     /// Nonce from the expanded secret, after the input of [`nonce`]: a statement,
     /// or the seed of a key.
     Nonce = 0x11,
+    /// Blinding factor of a Pedersen VRF proof, after the statement. The
+    /// result is the input of [`nonce`].
+    PedersenBlinding = 0x12,
     /// Hash of a VRF output, after `SUITE_ID` ([`Output::hash`](crate::Output::hash)).
     OutputHash = 0x20,
     /// Weights of the pairs, after the statement ([`weights`]).
@@ -170,14 +175,14 @@ pub(crate) fn nonce<S: Suite>(
     nonce
 }
 
-/// The pairs of a statement: `(G, Y)` for the public key `Y`, then the I/O
+/// The pairs of a statement: `(G, Y)` for a public key `Y`, then the I/O
 /// pairs.
 pub(crate) fn pairs<S: Suite>(
-    public: PublicKey<S>,
+    public: Option<PublicKey<S>>,
     ios: &[IoPair<S>],
 ) -> impl Iterator<Item = (Element<S>, Element<S>)> + '_ {
-    let key_pair = (Element::<S>::generator(), public.into_element());
-    iter::once(key_pair).chain(
+    let key_pair = public.map(|public| (Element::<S>::generator(), public.into_element()));
+    key_pair.into_iter().chain(
         ios.iter()
             .map(|pair| (pair.input.into_element(), pair.output.into_element())),
     )
@@ -187,15 +192,17 @@ pub(crate) fn pairs<S: Suite>(
 /// || O_n || len(ad) || ad`, with the `n` pairs of [`pairs`].
 pub(crate) fn statement<S: Suite>(
     scheme: Tag,
-    public: PublicKey<S>,
+    public: Option<PublicKey<S>>,
     ios: &[IoPair<S>],
     ad: &[u8],
 ) -> Transcript<S> {
     let mut transcript = Transcript::new();
     transcript.tag(scheme);
-    transcript.absorb_len(1 + ios.len());
-    transcript.absorb(S::generator_bytes().as_ref());
-    transcript.absorb(public.to_bytes().as_ref());
+    transcript.absorb_len(usize::from(public.is_some()) + ios.len());
+    if let Some(public) = public {
+        transcript.absorb(S::generator_bytes().as_ref());
+        transcript.absorb(public.to_bytes().as_ref());
+    }
     for pair in ios {
         transcript.absorb_element(&pair.input.into_element());
         transcript.absorb_element(&pair.output.into_element());
@@ -219,17 +226,19 @@ pub(crate) fn weights<S: Suite>(transcript: &Transcript<S>) -> impl Iterator<Ite
     }))
 }
 
-/// Challenge for the commitment `R` of a proof: `SECURITY_LEN` bytes of
-/// `XOF(statement || Tag::Challenge || R)`, then zeros. The bytes are a
-/// little-endian integer below the order.
+/// Challenge for the commitments `R_1 .. R_m` of a proof: `SECURITY_LEN`
+/// bytes of `XOF(statement || Tag::Challenge || R_1 .. R_m)`, then zeros.
+/// The bytes are a little-endian integer below the order.
 pub(crate) fn challenge<S: Suite>(
     mut transcript: Transcript<S>,
-    commitment: Element<S>,
+    commitments: &[Element<S>],
 ) -> [u8; MAX_SECURITY_LEN] {
     let len = const { security_len::<S>() };
     let mut challenge = [0; MAX_SECURITY_LEN];
     transcript.tag(Tag::Challenge);
-    transcript.absorb_element(&commitment);
+    for commitment in commitments {
+        transcript.absorb_element(commitment);
+    }
     transcript.squeeze(&mut challenge[..len]);
     challenge
 }
