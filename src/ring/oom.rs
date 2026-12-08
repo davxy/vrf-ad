@@ -1,14 +1,13 @@
-//! Ring VRF: a Pedersen VRF proof, and a proof that its key commitment `Yb =
-//! Y + b * B` opens to a key `Y` of a ring, with no setup. The membership
-//! proof is the one-out-of-many proof of
+//! Membership proof with no setup: the one-out-of-many proof of
 //! [GK15](https://eprint.iacr.org/2014/764) in the form of
 //! [BCC+15](https://eprint.iacr.org/2015/643) with digits in base 4. The
 //! verifier reads each key of the ring.
 
+use super::{BatchItem, MembershipProof};
 use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes, short_scalars};
 use crate::msm::linear_combination;
-use crate::pedersen::{self, decode_element, decode_scalar, element_len, scalar_len};
-use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, SecretScalar, Suite};
+use crate::pedersen::{decode_element, decode_scalar, element_len, scalar_len};
+use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::{array, iter};
@@ -221,7 +220,7 @@ fn slot_products<S: Suite>(rows: &[Row<S>], first: Scalar<S>) -> Vec<Scalar<S>> 
 /// c^j`. The encoding is `Ca || Cd || Cp || Cq || X_0 .. X_{m-1} || f || za ||
 /// zp || z`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MembershipProof<S: Suite> {
+pub struct Proof<S: Suite> {
     masks: Element<S>,
     selectors: Element<S>,
     cross_terms: Element<S>,
@@ -233,19 +232,172 @@ pub struct MembershipProof<S: Suite> {
     key_opening: Scalar<S>,
 }
 
-impl<S: Suite> MembershipProof<S> {
-    /// Prove that `Yb = ring[index] + blinding * B` opens to a key of `ring`.
-    /// Returns [`Error::InvalidData`] if `ring` has no key `index`. The proof
-    /// is deterministic.
+impl<S: Suite> MembershipProof<S> for Proof<S> {
+    type Prover = Ring<S>;
+    type Verifier = Ring<S>;
+
+    /// Prove that `Yb = key + blinding * B` opens to a key of `ring`. Returns
+    /// [`Error::InvalidData`] if `ring` has not `key`. If it has the key more
+    /// than once, the proof is for the first index. The proof is
+    /// deterministic.
     ///
-    /// The time depends on `index` and on `blinding`, and the nonces are not
-    /// erased. Both can show the key, and not a secret key.
-    pub fn prove(ring: &Ring<S>, index: usize, blinding: &SecretScalar<S>) -> Result<Self, Error> {
-        let key = ring.keys.get(index).ok_or(Error::InvalidData)?;
-        let key_commitment = Element::new(*key + blinding.mul_element(ring.blinding_base));
+    /// The time depends on the index and on `blinding`, and the nonces are
+    /// not erased. Both can show the key, and not a secret key.
+    fn prove(
+        ring: &Ring<S>,
+        key: &PublicKey<S>,
+        blinding: &SecretScalar<S>,
+    ) -> Result<Self, Error> {
+        let key = key.into_element().into_item();
+        let index = ring.keys.iter().position(|ring_key| *ring_key == key);
+        let index = index.ok_or(Error::InvalidData)?;
+        let key_commitment = Element::new(key + blinding.mul_element(ring.blinding_base));
         Ok(Self::prove_for(ring, index, blinding, key_commitment))
     }
 
+    /// Verify the proof for `ring` and `Yb = key_commitment`. Returns
+    /// [`Error::VerificationFailure`] if it is not valid.
+    fn verify(&self, ring: &Ring<S>, key_commitment: Element<S>) -> Result<(), Error> {
+        let (c, rows) = self.challenge_and_rows(ring, &key_commitment)?;
+        if !self.masks_equation(ring, c, &rows)
+            || !self.squares_equation(ring, c, &rows)
+            || !self.key_equation(ring, key_commitment, c, &rows)
+        {
+            return Err(Error::VerificationFailure);
+        }
+        Ok(())
+    }
+
+    /// One linear combination of `n + 4m + 1` terms and `m + 5` terms for each
+    /// proof, for a ring of `n` keys with `m` digits. With the weights `(u, v,
+    /// w)` of each proof, the sum over the proofs of
+    ///
+    /// ```text
+    /// u * (Com(f; za) - c * Cd - Ca)
+    ///   + v * (Com(f * (c - f); zp) - c * Cp - Cq)
+    ///   + w * (c^m * Yb - sum_k (prod_j f[j][k_j]) * Y_k - sum_j c^j * X_j - z * B)
+    /// ```
+    ///
+    /// must be the identity. Returns [`Error::VerificationFailure`] if a proof is
+    /// not valid, except with a probability of about `2^-(8 * SECURITY_LEN)`.
+    fn verify_batch(ring: &Ring<S>, items: &[BatchItem<S, Self>]) -> Result<(), Error> {
+        let digits = ring.digits();
+        let mut base_scalars = vec![Scalar::<S>::ZERO; ring.bases.len()];
+        let mut blinding_base_scalar = Scalar::<S>::ZERO;
+        let mut slot_scalars = vec![Scalar::<S>::ZERO; BASE.pow(digits as u32)];
+        let mut item_terms = Vec::with_capacity(items.len() * (digits + 5));
+        let weights = batch_weights(ring, items);
+        for (item, [masks_weight, squares_weight, key_weight]) in items.iter().zip(weights) {
+            let (proof, key_commitment) = (item.membership(), item.key_commitment());
+            let (c, rows) = proof.challenge_and_rows(ring, &key_commitment)?;
+            for (scalar, response) in base_scalars.iter_mut().zip(rows.iter().flatten()) {
+                *scalar += *response * (masks_weight + squares_weight * (c - response));
+            }
+            blinding_base_scalar += masks_weight * proof.masks_opening
+                + squares_weight * proof.squares_opening
+                - key_weight * proof.key_opening;
+            let slot_products = slot_products::<S>(&rows, key_weight);
+            for (scalar, product) in slot_scalars.iter_mut().zip(slot_products) {
+                *scalar += product;
+            }
+
+            let powers = powers::<S>(c, digits + 1);
+            item_terms.extend([
+                (proof.masks.into_item(), -masks_weight),
+                (proof.selectors.into_item(), -(masks_weight * c)),
+                (proof.cross_terms.into_item(), -(squares_weight * c)),
+                (proof.squares.into_item(), -squares_weight),
+                (key_commitment.into_item(), key_weight * powers[digits]),
+            ]);
+            let coefficient_terms = proof.coefficients.iter().zip(&powers);
+            item_terms.extend(
+                coefficient_terms
+                    .map(|(coefficient, power)| (coefficient.into_item(), -(key_weight * power))),
+            );
+        }
+
+        let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_scalars));
+        let terms = ring
+            .commitment_terms(base_scalars, blinding_base_scalar)
+            .chain(key_terms.map(|(key, sum)| (key, -sum)))
+            .chain(item_terms);
+        if !bool::from(linear_combination::<S>(terms).is_identity()) {
+            return Err(Error::VerificationFailure);
+        }
+        Ok(())
+    }
+
+    /// Length of the encoding: `4 + m` elements and `3m + 3` scalars.
+    fn encoded_len(&self) -> usize {
+        (4 + self.coefficients.len()) * element_len::<S>()
+            + (self.responses.len() + 3) * scalar_len::<S>()
+    }
+
+    /// Write the encoding into `out`. Returns [`Error::InvalidData`] if the
+    /// length of `out` is not [`Self::encoded_len`].
+    fn encode(&self, out: &mut [u8]) -> Result<(), Error> {
+        if out.len() != self.encoded_len() {
+            return Err(Error::InvalidData);
+        }
+        let (element_parts, scalar_parts) =
+            out.split_at_mut((4 + self.coefficients.len()) * element_len::<S>());
+        let commitments = [self.masks, self.selectors, self.cross_terms, self.squares];
+        let elements = commitments.iter().chain(&self.coefficients);
+        for (out, element) in element_parts
+            .chunks_exact_mut(element_len::<S>())
+            .zip(elements)
+        {
+            out.copy_from_slice(element.to_bytes().as_ref());
+        }
+        let openings = [self.masks_opening, self.squares_opening, self.key_opening];
+        let scalars = self.responses.iter().chain(&openings);
+        for (out, scalar) in scalar_parts
+            .chunks_exact_mut(scalar_len::<S>())
+            .zip(scalars)
+        {
+            out.copy_from_slice(scalar.to_repr().as_ref());
+        }
+        Ok(())
+    }
+
+    /// Decode a proof. The length of `bytes` gives the number of digits.
+    /// Returns [`Error::InvalidData`] if no number of digits from 1 gives
+    /// this length, or if a decoder of the suite rejects a part.
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (element_len, scalar_len) = (element_len::<S>(), scalar_len::<S>());
+        let digit_len = element_len + (BASE - 1) * scalar_len;
+        let digits_len = bytes
+            .len()
+            .checked_sub(4 * element_len + 3 * scalar_len)
+            .filter(|len| *len != 0 && len % digit_len == 0)
+            .ok_or(Error::InvalidData)?;
+        let digits = digits_len / digit_len;
+
+        let (element_parts, scalar_parts) = bytes.split_at((4 + digits) * element_len);
+        let elements = element_parts
+            .chunks_exact(element_len)
+            .map(decode_element::<S>);
+        let elements = elements.collect::<Result<Vec<_>, _>>()?;
+        let scalars = scalar_parts
+            .chunks_exact(scalar_len)
+            .map(decode_scalar::<S>);
+        let scalars = scalars.collect::<Result<Vec<_>, _>>()?;
+        let (responses, openings) = scalars.split_at((BASE - 1) * digits);
+        Ok(Self {
+            masks: elements[0],
+            selectors: elements[1],
+            cross_terms: elements[2],
+            squares: elements[3],
+            coefficients: elements[4..].to_vec(),
+            responses: responses.to_vec(),
+            masks_opening: openings[0],
+            squares_opening: openings[1],
+            key_opening: openings[2],
+        })
+    }
+}
+
+impl<S: Suite> Proof<S> {
     /// The proof for `key_commitment`, which `index` and `blinding` open.
     fn prove_for(
         ring: &Ring<S>,
@@ -323,19 +475,6 @@ impl<S: Suite> MembershipProof<S> {
                     .map(|(nonce, power)| *nonce * power)
                     .sum::<Scalar<S>>(),
         }
-    }
-
-    /// Verify the proof for `ring` and `Yb = key_commitment`. Returns
-    /// [`Error::VerificationFailure`] if it is not valid.
-    pub fn verify(&self, ring: &Ring<S>, key_commitment: Element<S>) -> Result<(), Error> {
-        let (c, rows) = self.challenge_and_rows(ring, &key_commitment)?;
-        if !self.masks_equation(ring, c, &rows)
-            || !self.squares_equation(ring, c, &rows)
-            || !self.key_equation(ring, key_commitment, c, &rows)
-        {
-            return Err(Error::VerificationFailure);
-        }
-        Ok(())
     }
 
     /// The challenge and the rows of `f`. Returns
@@ -417,238 +556,6 @@ impl<S: Suite> MembershipProof<S> {
             ]);
         linear_combination::<S>(terms).is_identity().into()
     }
-
-    /// Length of the encoding: `4 + m` elements and `3m + 3` scalars.
-    pub fn encoded_len(&self) -> usize {
-        (4 + self.coefficients.len()) * element_len::<S>()
-            + (self.responses.len() + 3) * scalar_len::<S>()
-    }
-
-    /// Write the encoding into `out`. Returns [`Error::InvalidData`] if the
-    /// length of `out` is not [`Self::encoded_len`].
-    pub fn encode(&self, out: &mut [u8]) -> Result<(), Error> {
-        if out.len() != self.encoded_len() {
-            return Err(Error::InvalidData);
-        }
-        let (element_parts, scalar_parts) =
-            out.split_at_mut((4 + self.coefficients.len()) * element_len::<S>());
-        let commitments = [self.masks, self.selectors, self.cross_terms, self.squares];
-        let elements = commitments.iter().chain(&self.coefficients);
-        for (out, element) in element_parts
-            .chunks_exact_mut(element_len::<S>())
-            .zip(elements)
-        {
-            out.copy_from_slice(element.to_bytes().as_ref());
-        }
-        let openings = [self.masks_opening, self.squares_opening, self.key_opening];
-        let scalars = self.responses.iter().chain(&openings);
-        for (out, scalar) in scalar_parts
-            .chunks_exact_mut(scalar_len::<S>())
-            .zip(scalars)
-        {
-            out.copy_from_slice(scalar.to_repr().as_ref());
-        }
-        Ok(())
-    }
-
-    /// Decode a proof. The length of `bytes` gives the number of digits.
-    /// Returns [`Error::InvalidData`] if no number of digits from 1 gives
-    /// this length, or if a decoder of the suite rejects a part.
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let (element_len, scalar_len) = (element_len::<S>(), scalar_len::<S>());
-        let digit_len = element_len + (BASE - 1) * scalar_len;
-        let digits_len = bytes
-            .len()
-            .checked_sub(4 * element_len + 3 * scalar_len)
-            .filter(|len| *len != 0 && len % digit_len == 0)
-            .ok_or(Error::InvalidData)?;
-        let digits = digits_len / digit_len;
-
-        let (element_parts, scalar_parts) = bytes.split_at((4 + digits) * element_len);
-        let elements = element_parts
-            .chunks_exact(element_len)
-            .map(decode_element::<S>);
-        let elements = elements.collect::<Result<Vec<_>, _>>()?;
-        let scalars = scalar_parts
-            .chunks_exact(scalar_len)
-            .map(decode_scalar::<S>);
-        let scalars = scalars.collect::<Result<Vec<_>, _>>()?;
-        let (responses, openings) = scalars.split_at((BASE - 1) * digits);
-        Ok(Self {
-            masks: elements[0],
-            selectors: elements[1],
-            cross_terms: elements[2],
-            squares: elements[3],
-            coefficients: elements[4..].to_vec(),
-            responses: responses.to_vec(),
-            masks_opening: openings[0],
-            squares_opening: openings[1],
-            key_opening: openings[2],
-        })
-    }
-}
-
-/// Ring VRF proof: a [Pedersen VRF proof](pedersen::Proof), and a
-/// [`MembershipProof`] that its key commitment `Yb` opens to a key of a
-/// [`Ring`]. Only `Yb` joins the two: the membership proof does not bind the
-/// pairs and the additional data, and the Pedersen VRF proof does not bind
-/// the ring. The encoding is `pedersen || membership`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proof<S: Suite> {
-    pedersen: pedersen::Proof<S>,
-    membership: MembershipProof<S>,
-}
-
-impl<S: Suite> Proof<S> {
-    /// Prove that each output of `ios` is its input times the secret scalar
-    /// of a key of `ring`, with the additional data `ad`. Returns
-    /// [`Error::InvalidData`] if `ring` has not the key of `secret`. If it
-    /// has the key more than once, the proof is for the first index. The
-    /// proof is deterministic.
-    ///
-    /// The time depends on the index of the key (see
-    /// [`MembershipProof::prove`]).
-    pub fn prove(
-        ios: impl AsRef<[IoPair<S>]>,
-        ad: impl AsRef<[u8]>,
-        secret: &SecretKey<S>,
-        ring: &Ring<S>,
-    ) -> Result<Self, Error> {
-        let key = secret.public_key().into_element().into_item();
-        let index = ring.keys.iter().position(|ring_key| *ring_key == key);
-        let index = index.ok_or(Error::InvalidData)?;
-        let (pedersen, blinding) = pedersen::Proof::prove(ios, ad, secret);
-        let membership =
-            MembershipProof::prove_for(ring, index, &blinding, pedersen.key_commitment());
-        Ok(Self {
-            pedersen,
-            membership,
-        })
-    }
-
-    /// Verify the proof for `ios`, `ad` and `ring`. Returns
-    /// [`Error::VerificationFailure`] if it is not valid.
-    pub fn verify(
-        &self,
-        ios: impl AsRef<[IoPair<S>]>,
-        ad: impl AsRef<[u8]>,
-        ring: &Ring<S>,
-    ) -> Result<(), Error> {
-        self.pedersen.verify(ios, ad)?;
-        self.membership.verify(ring, self.pedersen.key_commitment())
-    }
-
-    /// Length of the encoding.
-    pub fn encoded_len(&self) -> usize {
-        pedersen::Proof::<S>::encoded_len() + self.membership.encoded_len()
-    }
-
-    /// Write the encoding into `out`. Returns [`Error::InvalidData`] if the
-    /// length of `out` is not [`Self::encoded_len`].
-    pub fn encode(&self, out: &mut [u8]) -> Result<(), Error> {
-        if out.len() != self.encoded_len() {
-            return Err(Error::InvalidData);
-        }
-        let (pedersen, membership) = out.split_at_mut(pedersen::Proof::<S>::encoded_len());
-        self.pedersen.encode(pedersen)?;
-        self.membership.encode(membership)
-    }
-
-    /// Decode a proof. Returns [`Error::InvalidData`] if `bytes` is shorter
-    /// than a Pedersen VRF proof, or if the decoder of a part rejects it
-    /// ([`pedersen::Proof::decode`], [`MembershipProof::decode`]).
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let (pedersen, membership) = bytes
-            .split_at_checked(pedersen::Proof::<S>::encoded_len())
-            .ok_or(Error::InvalidData)?;
-        Ok(Self {
-            pedersen: pedersen::Proof::decode(pedersen)?,
-            membership: MembershipProof::decode(membership)?,
-        })
-    }
-}
-
-/// Ring VRF proof with the hashes of its Pedersen VRF statement, for
-/// [`verify_batch`].
-#[derive(Debug, Clone)]
-pub struct BatchItem<S: Suite> {
-    pedersen: pedersen::BatchItem<S>,
-    key_commitment: Element<S>,
-    membership: MembershipProof<S>,
-}
-
-impl<S: Suite> BatchItem<S> {
-    /// Prepare `proof` for `ios` and `ad` (see [`pedersen::BatchItem::new`]).
-    pub fn new(ios: impl AsRef<[IoPair<S>]>, ad: impl AsRef<[u8]>, proof: &Proof<S>) -> Self {
-        Self {
-            pedersen: pedersen::BatchItem::new(ios, ad, &proof.pedersen),
-            key_commitment: proof.pedersen.key_commitment(),
-            membership: proof.membership.clone(),
-        }
-    }
-}
-
-/// Verify the proofs of `items` for `ring`: [`pedersen::verify_batch`], then
-/// one linear combination of `n + 4m + 1` terms and `m + 5` terms for each
-/// proof, for a ring of `n` keys with `m` digits. With the weights `(u, v,
-/// w)` of each proof, the sum over the proofs of
-///
-/// ```text
-/// u * (Com(f; za) - c * Cd - Ca)
-///   + v * (Com(f * (c - f); zp) - c * Cp - Cq)
-///   + w * (c^m * Yb - sum_k (prod_j f[j][k_j]) * Y_k - sum_j c^j * X_j - z * B)
-/// ```
-///
-/// must be the identity. Returns [`Error::VerificationFailure`] if a proof is
-/// not valid, except with a probability of about `2^-(8 * SECURITY_LEN)`.
-pub fn verify_batch<S: Suite>(ring: &Ring<S>, items: &[BatchItem<S>]) -> Result<(), Error> {
-    let pedersen_items: Vec<_> = items.iter().map(|item| item.pedersen).collect();
-    pedersen::verify_batch(&pedersen_items)?;
-
-    let digits = ring.digits();
-    let mut base_scalars = vec![Scalar::<S>::ZERO; ring.bases.len()];
-    let mut blinding_base_scalar = Scalar::<S>::ZERO;
-    let mut slot_scalars = vec![Scalar::<S>::ZERO; BASE.pow(digits as u32)];
-    let mut item_terms = Vec::with_capacity(items.len() * (digits + 5));
-    let weights = batch_weights(ring, items);
-    for (item, [masks_weight, squares_weight, key_weight]) in items.iter().zip(weights) {
-        let proof = &item.membership;
-        let (c, rows) = proof.challenge_and_rows(ring, &item.key_commitment)?;
-        for (scalar, response) in base_scalars.iter_mut().zip(rows.iter().flatten()) {
-            *scalar += *response * (masks_weight + squares_weight * (c - response));
-        }
-        blinding_base_scalar += masks_weight * proof.masks_opening
-            + squares_weight * proof.squares_opening
-            - key_weight * proof.key_opening;
-        let slot_products = slot_products::<S>(&rows, key_weight);
-        for (scalar, product) in slot_scalars.iter_mut().zip(slot_products) {
-            *scalar += product;
-        }
-
-        let powers = powers::<S>(c, digits + 1);
-        item_terms.extend([
-            (proof.masks.into_item(), -masks_weight),
-            (proof.selectors.into_item(), -(masks_weight * c)),
-            (proof.cross_terms.into_item(), -(squares_weight * c)),
-            (proof.squares.into_item(), -squares_weight),
-            (item.key_commitment.into_item(), key_weight * powers[digits]),
-        ]);
-        let coefficient_terms = proof.coefficients.iter().zip(&powers);
-        item_terms.extend(
-            coefficient_terms
-                .map(|(coefficient, power)| (coefficient.into_item(), -(key_weight * power))),
-        );
-    }
-
-    let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_scalars));
-    let terms = ring
-        .commitment_terms(base_scalars, blinding_base_scalar)
-        .chain(key_terms.map(|(key, sum)| (key, -sum)))
-        .chain(item_terms);
-    if !bool::from(linear_combination::<S>(terms).is_identity()) {
-        return Err(Error::VerificationFailure);
-    }
-    Ok(())
 }
 
 /// The weights `(u, v, w)` of the three equations of each item: short scalars
@@ -656,14 +563,14 @@ pub fn verify_batch<S: Suite>(ring: &Ring<S>, items: &[BatchItem<S>]) -> Result<
 /// Cd || Cp || Cq || X_0 .. X_{m-1} || f || za || zp || z` for each item.
 fn batch_weights<S: Suite>(
     ring: &Ring<S>,
-    items: &[BatchItem<S>],
+    items: &[BatchItem<S, Proof<S>>],
 ) -> impl Iterator<Item = [Scalar<S>; 3]> + use<S> {
     let mut transcript = ring.transcript.clone();
     transcript.tag(Tag::BatchVerify);
     for item in items {
-        let proof = &item.membership;
+        let proof = item.membership();
         let commitments = [
-            item.key_commitment,
+            item.key_commitment(),
             proof.masks,
             proof.selectors,
             proof.cross_terms,
@@ -686,65 +593,25 @@ fn batch_weights<S: Suite>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::Input;
+    use crate::ring::verify_batch;
     use crate::testing::{TestSuite, ToyGroup};
+    use crate::{Input, IoPair, SecretKey, pedersen};
     use alloc::format;
     use core::slice;
     use digest::{ExtendableOutput, Update, XofReader};
     use group::GroupEncoding;
     use shake::Shake256;
 
-    type Membership = MembershipProof<TestSuite>;
-    type RingProof = Proof<TestSuite>;
+    type Membership = Proof<TestSuite>;
+    type RingProof = crate::ring::Proof<TestSuite, Membership>;
+    type RingBatchItem = BatchItem<TestSuite, Membership>;
 
     const AD: &[u8] = b"additional data";
 
     /// A part of a proof, and a change of it.
     type Change = (&'static str, fn(&mut Membership));
-
-    /// The toy group is its own scalar field, and its hash to the group is
-    /// not the hash of a suite. A suite calls this test, so that the Ring VRF
-    /// proof and its batch run on its group, and the proof has the length
-    /// that its users expect. A ring of 5 keys has 2 digits: the Pedersen VRF
-    /// proof has 3 elements and 2 scalars, and the membership proof has 6
-    /// elements and 9 scalars.
-    #[allow(dead_code, reason = "only the suites call it, and each has a feature")]
-    pub(crate) fn proof_round_trip<S: Suite>(encoded_len: usize) {
-        let secrets: Vec<_> = (1..=5)
-            .map(|seed| SecretKey::<S>::from_seed([seed; 32]))
-            .collect();
-        let mut keys: Vec<_> = secrets.iter().map(SecretKey::public_key).collect();
-        let ring = Ring::new(&keys).unwrap();
-        keys.swap(1, 2);
-        let other_ring = Ring::new(&keys).unwrap();
-        let mut items = Vec::new();
-        for secret in [&secrets[0], &secrets[4]] {
-            let ios = [secret.io_pair(Input::new(b"input").unwrap())];
-            let proof = Proof::prove(ios, AD, secret, &ring).unwrap();
-            assert_eq!(proof.verify(ios, AD, &ring), Ok(()));
-            assert_eq!(
-                proof.verify(ios, b"other data", &ring),
-                Err(Error::VerificationFailure)
-            );
-            assert_eq!(
-                proof.verify(ios, AD, &other_ring),
-                Err(Error::VerificationFailure)
-            );
-
-            assert_eq!(proof.encoded_len(), encoded_len);
-            let mut bytes = vec![0; encoded_len];
-            proof.encode(&mut bytes).unwrap();
-            assert_eq!(Proof::decode(&bytes).as_ref(), Ok(&proof));
-            items.push(BatchItem::new(ios, AD, &proof));
-        }
-        assert_eq!(verify_batch(&ring, &items), Ok(()));
-        assert_eq!(
-            verify_batch(&other_ring, &items),
-            Err(Error::VerificationFailure)
-        );
-    }
 
     /// The secret key of the ring key `index`.
     fn secret(index: usize) -> SecretKey<TestSuite> {
@@ -780,6 +647,16 @@ pub(crate) mod tests {
         blinding: &SecretScalar<TestSuite>,
     ) -> Element<TestSuite> {
         Element::new(ring.keys[index] + blinding.mul_element(ring.blinding_base))
+    }
+
+    /// The membership proof of the ring key `index`, which is the key of
+    /// `secret(index)`.
+    fn prove_index(
+        ring: &Ring<TestSuite>,
+        index: usize,
+        blinding: &SecretScalar<TestSuite>,
+    ) -> Membership {
+        Membership::prove(ring, &secret(index).public_key(), blinding).unwrap()
     }
 
     /// XOF state after the statement: `SUITE_ID || 0x03 || n || Y_0 ..
@@ -1047,7 +924,7 @@ pub(crate) mod tests {
             let ring = ring(len);
             for index in 0..len {
                 let blinding = blinding(1000 * len as u64 + index as u64);
-                let proof = Membership::prove(&ring, index, &blinding).unwrap();
+                let proof = prove_index(&ring, index, &blinding);
                 let key_commitment = commitment_of(&ring, index, &blinding);
                 assert_eq!(
                     proof.verify(&ring, key_commitment),
@@ -1078,8 +955,8 @@ pub(crate) mod tests {
                 key_commitment,
             );
             assert_eq!(
-                Membership::prove(&ring, index, &blinding),
-                Ok(expected),
+                prove_index(&ring, index, &blinding),
+                expected,
                 "{len} keys, index {index}"
             );
         }
@@ -1115,7 +992,7 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
+        let proof = prove_index(&ring, 2, &blinding);
         let fails = |ring: &Ring<TestSuite>,
                      key_commitment: Element<TestSuite>,
                      proof: &Membership,
@@ -1183,7 +1060,7 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
+        let proof = prove_index(&ring, 2, &blinding);
         let c = proof.challenge(&ring, &key_commitment);
 
         assert_ne!(proof.challenge(&ring, &(key_commitment + ToyGroup::ONE)), c);
@@ -1238,7 +1115,7 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
+        let proof = prove_index(&ring, 2, &blinding);
 
         let mut xof = statement_xof(&keys, Some(key_commitment)).chain([0x40]);
         let commitments = [
@@ -1270,7 +1147,7 @@ pub(crate) mod tests {
 
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 1, &blinding);
-        let proof = Membership::prove(&ring, 1, &blinding).unwrap();
+        let proof = prove_index(&ring, 1, &blinding);
         let c = proof.challenge(&ring, &key_commitment);
         assert!(proof.key_equation(&longer, key_commitment, c, &proof.rows(c)));
         assert_eq!(
@@ -1337,7 +1214,7 @@ pub(crate) mod tests {
         let blinding = blinding(77);
         let (small, large) = (ring(4), ring(5));
         for (prover_ring, verifier_ring) in [(&small, &large), (&large, &small)] {
-            let proof = Membership::prove(prover_ring, 1, &blinding).unwrap();
+            let proof = prove_index(prover_ring, 1, &blinding);
             let key_commitment = commitment_of(prover_ring, 1, &blinding);
             assert_eq!(
                 proof.verify(verifier_ring, key_commitment),
@@ -1357,14 +1234,14 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
-        assert_eq!(Membership::prove(&ring, 2, &blinding), Ok(proof.clone()));
+        let proof = prove_index(&ring, 2, &blinding);
+        assert_eq!(prove_index(&ring, 2, &blinding), proof);
 
-        let other_index = Membership::prove(&ring, 3, &blinding).unwrap();
+        let other_index = Membership::prove_for(&ring, 3, &blinding, key_commitment);
         assert_ne!(other_index.masks, proof.masks);
 
         keys[5] = self::keys(7)[6];
-        let other_ring = Membership::prove(&Ring::new(&keys).unwrap(), 2, &blinding).unwrap();
+        let other_ring = prove_index(&Ring::new(&keys).unwrap(), 2, &blinding);
         assert_ne!(other_ring.masks, proof.masks);
 
         let other_commitment =
@@ -1456,7 +1333,7 @@ pub(crate) mod tests {
     #[test]
     fn encoding_round_trip() {
         for (len, digits) in [(1, 1), (4, 1), (5, 2), (16, 2), (17, 3)] {
-            let proof = Membership::prove(&ring(len), len - 1, &blinding(9)).unwrap();
+            let proof = prove_index(&ring(len), len - 1, &blinding(9));
             let encoded_len = proof.encoded_len();
             assert_eq!(
                 encoded_len,
@@ -1483,7 +1360,7 @@ pub(crate) mod tests {
     /// read each part at the same place.
     #[test]
     fn encoding_layout() {
-        let proof = Membership::prove(&ring(5), 3, &blinding(9)).unwrap();
+        let proof = prove_index(&ring(5), 3, &blinding(9));
         let mut bytes = vec![0; proof.encoded_len()];
         proof.encode(&mut bytes).unwrap();
 
@@ -1513,7 +1390,7 @@ pub(crate) mod tests {
     /// with no digit, and each part that is not reduced.
     #[test]
     fn decoder_accepts_one_encoding() {
-        let proof = Membership::prove(&ring(5), 0, &blinding(9)).unwrap();
+        let proof = prove_index(&ring(5), 0, &blinding(9));
         let mut bytes = vec![0; 120];
         proof.encode(&mut bytes).unwrap();
         assert!(Membership::decode(&bytes).is_ok());
@@ -1545,13 +1422,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A proof needs a ring with a key, and the index of a key. A slot after
-    /// the last key is not an index.
+    /// A proof needs a ring with a key, and a key of the ring.
     #[test]
-    fn empty_ring_and_bad_index_are_rejected() {
+    fn empty_ring_and_key_not_in_ring_are_rejected() {
         assert_eq!(Ring::<TestSuite>::new(&[]).err(), Some(Error::InvalidData));
         assert_eq!(
-            Membership::prove(&ring(5), 5, &blinding(1)),
+            Membership::prove(&ring(5), &secret(5).public_key(), &blinding(1)),
             Err(Error::InvalidData)
         );
     }
@@ -1595,7 +1471,7 @@ pub(crate) mod tests {
             assert_eq!(proof.pedersen, pedersen);
             assert_eq!(
                 proof.membership,
-                Membership::prove(&ring, index, &blinding).unwrap(),
+                Membership::prove_for(&ring, index, &blinding, pedersen.key_commitment()),
                 "index {index}"
             );
         }
@@ -1788,7 +1664,7 @@ pub(crate) mod tests {
 
     /// Proofs of the keys of the ring in turn, with zero to three pairs and
     /// with other `ad`.
-    fn honest_items(ring: &Ring<TestSuite>, count: usize) -> Vec<BatchItem<TestSuite>> {
+    fn honest_items(ring: &Ring<TestSuite>, count: usize) -> Vec<RingBatchItem> {
         (0..count)
             .map(|position| {
                 let secret = secret(position % ring.keys.len());
@@ -1806,7 +1682,7 @@ pub(crate) mod tests {
     fn item_with(
         secret: &SecretKey<TestSuite>,
         membership: impl FnOnce(&SecretScalar<TestSuite>, Element<TestSuite>) -> Membership,
-    ) -> BatchItem<TestSuite> {
+    ) -> RingBatchItem {
         let ios = &io_pairs(secret)[..1];
         let (pedersen, blinding) = pedersen::Proof::prove(ios, AD, secret);
         let membership = membership(&blinding, pedersen.key_commitment());
@@ -1941,7 +1817,7 @@ pub(crate) mod tests {
         let ring = ring(6);
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
+        let proof = prove_index(&ring, 2, &blinding);
 
         let mut shown = proof.clone();
         shown.masks += ToyGroup::from(1);
@@ -2037,7 +1913,7 @@ pub(crate) mod tests {
             |proof| &mut proof.squares_opening,
             |proof| &mut proof.key_opening,
         ];
-        let fails = |items: &[BatchItem<TestSuite>], name: &str| {
+        let fails = |items: &[RingBatchItem], name: &str| {
             assert_eq!(
                 verify_batch(&ring, items),
                 Err(Error::VerificationFailure),
@@ -2078,7 +1954,7 @@ pub(crate) mod tests {
         let keys = keys(6);
         let ring = Ring::new(&keys).unwrap();
         let items = honest_items(&ring, 2);
-        let weights = |ring: &Ring<TestSuite>, items: &[BatchItem<TestSuite>]| -> Vec<ToyGroup> {
+        let weights = |ring: &Ring<TestSuite>, items: &[RingBatchItem]| -> Vec<ToyGroup> {
             let weights: Vec<_> = batch_weights(ring, items).take(2).flatten().collect();
             assert_eq!(weights.len(), 6);
             weights
@@ -2093,7 +1969,7 @@ pub(crate) mod tests {
         other_key[5] = self::keys(7)[6];
         differ("ring", weights(&Ring::new(&other_key).unwrap(), &items));
 
-        let check = |name: &str, change: &dyn Fn(&mut BatchItem<TestSuite>)| {
+        let check = |name: &str, change: &dyn Fn(&mut RingBatchItem)| {
             for position in 0..items.len() {
                 let mut changed = items.clone();
                 change(&mut changed[position]);

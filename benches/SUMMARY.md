@@ -63,8 +63,8 @@ no element.
 
 ## Ring VRF Operations (`ring.rs`)
 
-One I/O pair, and a ring of `Keys` keys. `new` is `Ring::new`, and `prove` and `verify` are the
-ones of `ring::Proof`. The prover has the key `Keys / 2`.
+One I/O pair, and a ring of `Keys` keys. `new` is `oom::Ring::new`, and `prove` and `verify` are
+the ones of `ring::Proof` with `oom::Proof`. The prover has the key `Keys / 2`.
 
 | Keys | Bandersnatch new | Bandersnatch prove | Bandersnatch verify | Decaf448 new | Decaf448 prove | Decaf448 verify |
 |-----:|-----------------:|-------------------:|--------------------:|-------------:|---------------:|----------------:|
