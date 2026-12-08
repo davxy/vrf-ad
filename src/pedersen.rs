@@ -3,10 +3,14 @@
 //! [BCHSV23](https://eprint.iacr.org/2023/002). The statement has no public
 //! key, and the blinding factor `b` opens `Yb` to `Y`.
 
-use crate::common::{Tag, challenge, nonce, pairs, scalar_from_le_bytes, statement, weights};
+use crate::common::{
+    Tag, Transcript, challenge, nonce, pairs, scalar_from_le_bytes, short_scalars, statement,
+    weights,
+};
 use crate::msm::linear_combination;
 use crate::{Element, Error, IoPair, Scalar, SecretKey, SecretScalar, Suite};
-use group::ff::PrimeField;
+use core::iter;
+use group::ff::{Field, PrimeField};
 use group::{Group, GroupEncoding};
 
 /// Pedersen VRF proof: the key commitment `Yb`, the nonce commitments
@@ -66,10 +70,7 @@ impl<S: Suite> Proof<S> {
     /// [`Error::VerificationFailure`] if it is not valid.
     pub fn verify(&self, ios: impl AsRef<[IoPair<S>]>, ad: impl AsRef<[u8]>) -> Result<(), Error> {
         let ios = ios.as_ref();
-        let mut transcript = statement(Tag::PedersenVrf, None, ios, ad.as_ref());
-        transcript.absorb_element(&self.key_commitment);
-        let c = challenge::<S>(transcript.clone(), &[self.r, self.ok]);
-        let c = scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]);
+        let (transcript, c) = self.transcript_and_challenge(ios, ad.as_ref());
         let output_terms = pairs(None, ios).zip(weights::<S>(&transcript)).flat_map(
             |((input, output), weight)| [(input, weight * self.s), (output, -(weight * c))],
         );
@@ -84,6 +85,14 @@ impl<S: Suite> Proof<S> {
             return Err(Error::VerificationFailure);
         }
         Ok(())
+    }
+
+    /// The statement with `Yb`, and the challenge.
+    fn transcript_and_challenge(&self, ios: &[IoPair<S>], ad: &[u8]) -> (Transcript<S>, Scalar<S>) {
+        let mut transcript = statement(Tag::PedersenVrf, None, ios, ad);
+        transcript.absorb_element(&self.key_commitment);
+        let c = challenge::<S>(transcript.clone(), &[self.r, self.ok]);
+        (transcript, scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]))
     }
 
     /// The key commitment `Yb`.
@@ -139,6 +148,104 @@ impl<S: Suite> Proof<S> {
     }
 }
 
+/// Pedersen VRF proof with its challenge `c` and its merged pair `(I_m, O_m)`,
+/// for [`verify_batch`].
+#[derive(Debug, Clone, Copy)]
+pub struct BatchItem<S: Suite> {
+    proof: Proof<S>,
+    challenge: Scalar<S>,
+    merged_input: Element<S>,
+    merged_output: Element<S>,
+}
+
+impl<S: Suite> BatchItem<S> {
+    /// Hash the statement of `proof` for `ios` and `ad`, and merge the pairs.
+    /// With one pair this only hashes.
+    pub fn new(ios: impl AsRef<[IoPair<S>]>, ad: impl AsRef<[u8]>, proof: &Proof<S>) -> Self {
+        let ios = ios.as_ref();
+        let (transcript, challenge) = proof.transcript_and_challenge(ios, ad.as_ref());
+        let weighted_pairs = || pairs(None, ios).zip(weights::<S>(&transcript));
+        let merged_input = weighted_pairs().map(|((input, _), weight)| (input, weight));
+        let merged_output = weighted_pairs().map(|((_, output), weight)| (output, weight));
+        Self {
+            proof: *proof,
+            challenge,
+            merged_input: linear_combination::<S>(merged_input),
+            merged_output: linear_combination::<S>(merged_output),
+        }
+    }
+}
+
+/// Verify the proofs of `items` with one linear combination of `5n + 2`
+/// terms: the sum of `t * (c * O_m + Ok - s * I_m) + u * (c * Yb + R - s * G -
+/// sb * B)` over the proofs, with the weights `(t, u)` of each proof, must be
+/// the identity. Returns [`Error::VerificationFailure`] if a proof is not
+/// valid, except with a probability of about `2^-(8 * SECURITY_LEN)`.
+pub fn verify_batch<S: Suite>(items: &[BatchItem<S>]) -> Result<(), Error> {
+    let transcript = batch_transcript(items);
+    let weighted_items = || items.iter().zip(batch_weights(&transcript));
+    let (generator_scalar, blinding_base_scalar) = weighted_items().fold(
+        (Scalar::<S>::ZERO, Scalar::<S>::ZERO),
+        |(generator_scalar, blinding_base_scalar), (item, (_, key_weight))| {
+            (
+                generator_scalar + key_weight * item.proof.s,
+                blinding_base_scalar + key_weight * item.proof.sb,
+            )
+        },
+    );
+    let item_terms = weighted_items().flat_map(|(item, (output_weight, key_weight))| {
+        let proof = &item.proof;
+        [
+            (item.merged_output, output_weight * item.challenge),
+            (proof.ok, output_weight),
+            (item.merged_input, -(output_weight * proof.s)),
+            (proof.key_commitment, key_weight * item.challenge),
+            (proof.r, key_weight),
+        ]
+    });
+    let shared_terms = [
+        (Element::<S>::generator(), -generator_scalar),
+        (S::blinding_base(), -blinding_base_scalar),
+    ];
+    if !bool::from(linear_combination::<S>(item_terms.chain(shared_terms)).is_identity()) {
+        return Err(Error::VerificationFailure);
+    }
+    Ok(())
+}
+
+/// `SUITE_ID || Tag::PedersenVrf || Tag::BatchVerify`, then `c || s || sb ||
+/// Yb || R || Ok || I_m || O_m` of each item.
+fn batch_transcript<S: Suite>(items: &[BatchItem<S>]) -> Transcript<S> {
+    let mut transcript = Transcript::new();
+    transcript.tag(Tag::PedersenVrf);
+    transcript.tag(Tag::BatchVerify);
+    for item in items {
+        let proof = &item.proof;
+        for scalar in [item.challenge, proof.s, proof.sb] {
+            transcript.absorb(scalar.to_repr().as_ref());
+        }
+        let elements = [
+            proof.key_commitment,
+            proof.r,
+            proof.ok,
+            item.merged_input,
+            item.merged_output,
+        ];
+        for element in elements {
+            transcript.absorb_element(&element);
+        }
+    }
+    transcript
+}
+
+/// The weights `(t, u)` of the output and the key equation of each item.
+fn batch_weights<S: Suite>(
+    transcript: &Transcript<S>,
+) -> impl Iterator<Item = (Scalar<S>, Scalar<S>)> + use<S> {
+    let mut scalars = short_scalars(transcript.clone());
+    iter::from_fn(move || Some((scalars.next()?, scalars.next()?)))
+}
+
 fn element_len<S: Suite>() -> usize {
     <Element<S> as GroupEncoding>::Repr::default()
         .as_ref()
@@ -176,6 +283,18 @@ mod tests {
 
     fn io_pairs(key: &SecretKey<TestSuite>) -> [IoPair<TestSuite>; 3] {
         core::array::from_fn(|index| key.io_pair(Input::new(&[index as u8]).unwrap()))
+    }
+
+    /// Proofs of eight keys with zero to three pairs, and with other `ad`.
+    /// They give 42 terms, so with `alloc` the batch takes the Pippenger path.
+    fn honest_items() -> [BatchItem<TestSuite>; 8] {
+        core::array::from_fn(|index| {
+            let key = SecretKey::from_seed([index as u8; 32]);
+            let ios = io_pairs(&key);
+            let ios = &ios[..index % 4];
+            let (proof, _) = Proof::prove(ios, [index as u8], &key);
+            BatchItem::new(ios, [index as u8], &proof)
+        })
     }
 
     /// A key must prove its own outputs for each number of pairs. With no
@@ -290,6 +409,99 @@ mod tests {
         let mut bytes = [0; 40];
         forged.encode(&mut bytes).unwrap();
         assert_eq!(Proof::<TestSuite>::decode(&bytes), Err(Error::InvalidData));
+    }
+
+    /// The batch must accept what `verify` accepts, for each count of
+    /// proofs.
+    #[test]
+    fn honest_batches_verify() {
+        let items = honest_items();
+        for count in [0, 1, 2, items.len()] {
+            assert_eq!(verify_batch(&items[..count]), Ok(()), "{count} proofs");
+        }
+    }
+
+    /// One invalid proof must fail the batch at each position. With `sb + 1`
+    /// only the key equation fails. With the pairs of another key only the
+    /// output equation fails. Thus the batch must check both equations.
+    #[test]
+    fn one_bad_proof_fails_the_batch() {
+        let key = key();
+        let ios = io_pairs(&key);
+        let (proof, _) = Proof::prove(ios, AD, &key);
+        let mut other_sb = proof;
+        other_sb.sb += Scalar::<TestSuite>::ONE;
+
+        let other_ios = io_pairs(&SecretKey::from_seed([2; 32]));
+        let (other_pairs, _) = Proof::prove(other_ios, AD, &key);
+
+        for bad_item in [
+            BatchItem::new(ios, AD, &other_sb),
+            BatchItem::new(other_ios, AD, &other_pairs),
+        ] {
+            for position in 0..8 {
+                let mut items = honest_items();
+                items[position] = bad_item;
+                assert_eq!(
+                    verify_batch(&items),
+                    Err(Error::VerificationFailure),
+                    "position {position}"
+                );
+            }
+        }
+    }
+
+    /// The challenge binds the other values only at the collision level of
+    /// its length. If a prover can change a value of the batch and keep a
+    /// weight, it can fit invalid proofs to the weights, so that their errors
+    /// cancel. Thus each weight depends on each value of each proof.
+    #[test]
+    fn batch_weights_depend_on_each_value() {
+        let honest = honest_items();
+        let items = [honest[2], honest[3]];
+        let weights = |items: &[BatchItem<TestSuite>]| -> [ToyGroup; 4] {
+            let mut weights = batch_weights(&batch_transcript(items)).flat_map(|(t, u)| [t, u]);
+            core::array::from_fn(|_| weights.next().unwrap())
+        };
+        let check = |name: &str, change: fn(&mut BatchItem<TestSuite>)| {
+            for position in 0..items.len() {
+                let mut changed = items;
+                change(&mut changed[position]);
+                let pairs = weights(&items).into_iter().zip(weights(&changed));
+                for (index, (old, new)) in pairs.enumerate() {
+                    assert_ne!(old, new, "{name} of proof {position}, weight {index}");
+                }
+            }
+        };
+        check("c", |item| item.challenge += ToyGroup::ONE);
+        check("s", |item| item.proof.s += ToyGroup::ONE);
+        check("sb", |item| item.proof.sb += ToyGroup::ONE);
+        check("Yb", |item| item.proof.key_commitment += ToyGroup::ONE);
+        check("R", |item| item.proof.r += ToyGroup::ONE);
+        check("Ok", |item| item.proof.ok += ToyGroup::ONE);
+        check("I_m", |item| item.merged_input += ToyGroup::ONE);
+        check("O_m", |item| item.merged_output += ToyGroup::ONE);
+    }
+
+    /// The weights must differ between the proofs and between the two
+    /// equations of a proof. Else the errors of invalid proofs cancel:
+    /// `sb + d` and `sb - d` in two proofs, or `s + d` and `sb + e` in one
+    /// proof, with `d * (I_m + G) + e * B = 0`. The toy group gives `e`.
+    #[test]
+    fn cancelling_errors_fail_the_batch() {
+        let difference = ToyGroup::from(5);
+        let mut items = honest_items();
+        items[1].proof.sb += difference;
+        items[2].proof.sb -= difference;
+        assert_eq!(verify_batch(&items), Err(Error::VerificationFailure));
+
+        let mut items = honest_items();
+        let item = &mut items[3];
+        item.proof.s += difference;
+        item.proof.sb -= difference
+            * (item.merged_input + ToyGroup::generator())
+            * TestSuite::blinding_base().invert().unwrap();
+        assert_eq!(verify_batch(&items), Err(Error::VerificationFailure));
     }
 
     /// The bytes of a proof must decode to the same proof, also with no pair,

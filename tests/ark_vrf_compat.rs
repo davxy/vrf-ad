@@ -43,8 +43,11 @@
 //!   A unit test checks the rejection with a toy suite.
 //! - A Tiny or Pedersen VRF proof with trailing bytes: ark-vrf accepts it,
 //!   and this crate rejects it.
-//! - Thin and Ring VRF, the Pedersen VRF batch verifier, and the hedged
-//!   nonce. This crate does not have them yet.
+//! - The Pedersen VRF batch verifier. It gives only accept or reject, and its
+//!   weights stay in the verifier. The tests of the proof bytes and of the
+//!   cross verification cover its inputs.
+//! - Thin and Ring VRF, and the hedged nonce. This crate does not have them
+//!   yet.
 
 #![cfg(feature = "bandersnatch")]
 

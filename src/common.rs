@@ -30,6 +30,9 @@ pub(crate) enum Tag {
     Delinearize = 0x30,
     /// Challenge, after the statement and before the commitment ([`challenge`]).
     Challenge = 0x40,
+    /// Weights of a batch verification, after the scheme tag
+    /// ([`verify_batch`](crate::pedersen::verify_batch)).
+    BatchVerify = 0x50,
     /// Hash to the group: the DST is `SUITE_ID || 0x60`.
     #[allow(dead_code, reason = "only the suites use it, and each has a feature")]
     HashToCurve = 0x60,
@@ -212,18 +215,25 @@ pub(crate) fn statement<S: Suite>(
     transcript
 }
 
-/// Weights of the pairs of a statement: 1, then each next `SECURITY_LEN`
-/// bytes of `XOF(statement || Tag::Delinearize)`, reduced.
+/// Weights of the pairs of a statement: 1, then the [`short_scalars`] of
+/// `statement || Tag::Delinearize`.
 pub(crate) fn weights<S: Suite>(transcript: &Transcript<S>) -> impl Iterator<Item = Scalar<S>> {
-    let len = const { security_len::<S>() };
     let mut transcript = transcript.clone();
     transcript.tag(Tag::Delinearize);
+    iter::once(Scalar::<S>::ONE).chain(short_scalars(transcript))
+}
+
+/// Each next `SECURITY_LEN` bytes of `XOF(transcript)`, reduced.
+pub(crate) fn short_scalars<S: Suite>(
+    transcript: Transcript<S>,
+) -> impl Iterator<Item = Scalar<S>> {
+    let len = const { security_len::<S>() };
     let mut reader = transcript.reader();
-    iter::once(Scalar::<S>::ONE).chain(iter::repeat_with(move || {
+    iter::repeat_with(move || {
         let mut bytes = [0; MAX_SECURITY_LEN];
         reader.read(&mut bytes[..len]);
         scalar_from_le_bytes::<S>(&bytes[..len])
-    }))
+    })
 }
 
 /// Challenge for the commitments `R_1 .. R_m` of a proof: `SECURITY_LEN`

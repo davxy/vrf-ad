@@ -45,3 +45,8 @@ required-features = ["bandersnatch", "decaf448"]
 name = "tiny"
 harness = false
 required-features = ["bandersnatch", "decaf448"]
+
+[[bench]]
+name = "pedersen"
+harness = false
+required-features = ["bandersnatch", "decaf448"]
