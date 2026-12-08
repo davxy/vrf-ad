@@ -12,8 +12,8 @@ use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, SecretScalar, 
 use alloc::vec;
 use alloc::vec::Vec;
 use core::{array, iter};
+use group::Group;
 use group::ff::{Field, PrimeField};
-use group::{Group, GroupEncoding};
 
 /// Base of the digits of a slot.
 const BASE: usize = 4;
@@ -27,10 +27,10 @@ type Row<S> = [Scalar<S>; BASE];
 /// holds the key `k`, and each slot after the last key holds the last key.
 #[derive(Clone)]
 pub struct Ring<S: Suite> {
-    keys: Vec<Element<S>>,
+    keys: Vec<S::Group>,
     /// Commitment bases `G[j][i]`, `BASE` for each digit `j`.
-    bases: Vec<Element<S>>,
-    blinding_base: Element<S>,
+    bases: Vec<S::Group>,
+    blinding_base: S::Group,
     /// `SUITE_ID || Tag::RingProof || n || Y_0 .. Y_{n-1}`.
     transcript: Transcript<S>,
 }
@@ -48,7 +48,10 @@ impl<S: Suite> Ring<S> {
             transcript.absorb(key.to_bytes().as_ref());
         }
         Ok(Self {
-            keys: keys.iter().map(|key| key.into_element()).collect(),
+            keys: keys
+                .iter()
+                .map(|key| key.into_element().into_item())
+                .collect(),
             bases: (0..BASE * digits).map(base::<S>).collect(),
             blinding_base: S::blinding_base(),
             transcript,
@@ -72,7 +75,7 @@ impl<S: Suite> Ring<S> {
         &self,
         values: impl IntoIterator<Item = Scalar<S>>,
         nonce: Scalar<S>,
-    ) -> impl Iterator<Item = (Element<S>, Scalar<S>)> {
+    ) -> impl Iterator<Item = (S::Group, Scalar<S>)> {
         let value_terms = self.bases.iter().copied().zip(values);
         value_terms.chain([(self.blinding_base, nonce)])
     }
@@ -90,7 +93,7 @@ impl<S: Suite> Ring<S> {
 
 /// Commitment base `position`: the hash of `b"ring-generator"` and of
 /// `position` as a 64-bit little-endian integer.
-fn base<S: Suite>(position: usize) -> Element<S> {
+fn base<S: Suite>(position: usize) -> S::Group {
     const LABEL: &[u8] = b"ring-generator";
     let mut data = [0; LABEL.len() + 8];
     data[..LABEL.len()].copy_from_slice(LABEL);
@@ -239,7 +242,7 @@ impl<S: Suite> MembershipProof<S> {
     /// erased. Both can show the key, and not a secret key.
     pub fn prove(ring: &Ring<S>, index: usize, blinding: &SecretScalar<S>) -> Result<Self, Error> {
         let key = ring.keys.get(index).ok_or(Error::InvalidData)?;
-        let key_commitment = *key + blinding.mul_element(ring.blinding_base);
+        let key_commitment = Element::new(*key + blinding.mul_element(ring.blinding_base));
         Ok(Self::prove_for(ring, index, blinding, key_commitment))
     }
 
@@ -274,7 +277,8 @@ impl<S: Suite> MembershipProof<S> {
                 cross_nonce,
             ),
             commit(|_, mask| -mask.square(), squares_nonce),
-        ];
+        ]
+        .map(Element::new);
 
         let polynomials = slot_polynomials::<S>(index, &nonces.masks);
         let coefficient = |(degree, nonce): (usize, &Scalar<S>)| {
@@ -292,6 +296,7 @@ impl<S: Suite> MembershipProof<S> {
             .iter()
             .enumerate()
             .map(coefficient)
+            .map(Element::new)
             .collect();
 
         let c = challenge_scalar::<S>(statement, commitments, &coefficients);
@@ -376,7 +381,8 @@ impl<S: Suite> MembershipProof<S> {
     fn masks_equation(&self, ring: &Ring<S>, c: Scalar<S>, rows: &[Row<S>]) -> bool {
         let values = rows.iter().flatten().copied();
         let terms = ring.commitment_terms(values, self.masks_opening);
-        linear_combination::<S>(terms.chain([(self.selectors, -c)])) == self.masks
+        let terms = terms.chain([(self.selectors.into_item(), -c)]);
+        linear_combination::<S>(terms) == self.masks.into_item()
     }
 
     /// `c * Cp + Cq = Com(f * (c - f); zp)`: each `d[j][i]` is 0 or 1.
@@ -386,7 +392,8 @@ impl<S: Suite> MembershipProof<S> {
             .flatten()
             .map(|response| *response * (c - response));
         let terms = ring.commitment_terms(values, self.squares_opening);
-        linear_combination::<S>(terms.chain([(self.cross_terms, -c)])) == self.squares
+        let terms = terms.chain([(self.cross_terms.into_item(), -c)]);
+        linear_combination::<S>(terms) == self.squares.into_item()
     }
 
     /// `c^m * Yb - sum_k (prod_j f[j][k_j]) * Y_k - sum_j c^j * X_j = z * B`.
@@ -400,12 +407,12 @@ impl<S: Suite> MembershipProof<S> {
         let slot_products = slot_products::<S>(rows, Scalar::<S>::ONE);
         let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_products));
         let powers = powers::<S>(c, rows.len() + 1);
-        let coefficient_terms = self.coefficients.iter().copied().zip(&powers);
+        let coefficient_terms = self.coefficients.iter().zip(&powers);
         let terms = key_terms
             .map(|(key, sum)| (key, -sum))
-            .chain(coefficient_terms.map(|(coefficient, power)| (coefficient, -*power)))
+            .chain(coefficient_terms.map(|(coefficient, power)| (coefficient.into_item(), -*power)))
             .chain([
-                (key_commitment, powers[rows.len()]),
+                (key_commitment.into_item(), powers[rows.len()]),
                 (ring.blinding_base, -self.key_opening),
             ]);
         linear_combination::<S>(terms).is_identity().into()
@@ -507,7 +514,7 @@ impl<S: Suite> Proof<S> {
         secret: &SecretKey<S>,
         ring: &Ring<S>,
     ) -> Result<Self, Error> {
-        let key = secret.public_key().into_element();
+        let key = secret.public_key().into_element().into_item();
         let index = ring.keys.iter().position(|ring_key| *ring_key == key);
         let index = index.ok_or(Error::InvalidData)?;
         let (pedersen, blinding) = pedersen::Proof::prove(ios, ad, secret);
@@ -620,15 +627,16 @@ pub fn verify_batch<S: Suite>(ring: &Ring<S>, items: &[BatchItem<S>]) -> Result<
 
         let powers = powers::<S>(c, digits + 1);
         item_terms.extend([
-            (proof.masks, -masks_weight),
-            (proof.selectors, -(masks_weight * c)),
-            (proof.cross_terms, -(squares_weight * c)),
-            (proof.squares, -squares_weight),
-            (item.key_commitment, key_weight * powers[digits]),
+            (proof.masks.into_item(), -masks_weight),
+            (proof.selectors.into_item(), -(masks_weight * c)),
+            (proof.cross_terms.into_item(), -(squares_weight * c)),
+            (proof.squares.into_item(), -squares_weight),
+            (item.key_commitment.into_item(), key_weight * powers[digits]),
         ]);
         let coefficient_terms = proof.coefficients.iter().zip(&powers);
         item_terms.extend(
-            coefficient_terms.map(|(coefficient, power)| (*coefficient, -(key_weight * power))),
+            coefficient_terms
+                .map(|(coefficient, power)| (coefficient.into_item(), -(key_weight * power))),
         );
     }
 
@@ -685,6 +693,7 @@ pub(crate) mod tests {
     use alloc::format;
     use core::slice;
     use digest::{ExtendableOutput, Update, XofReader};
+    use group::GroupEncoding;
     use shake::Shake256;
 
     type Membership = MembershipProof<TestSuite>;
@@ -769,13 +778,16 @@ pub(crate) mod tests {
         ring: &Ring<TestSuite>,
         index: usize,
         blinding: &SecretScalar<TestSuite>,
-    ) -> ToyGroup {
-        ring.keys[index] + blinding.mul_element(ring.blinding_base)
+    ) -> Element<TestSuite> {
+        Element::new(ring.keys[index] + blinding.mul_element(ring.blinding_base))
     }
 
     /// XOF state after the statement: `SUITE_ID || 0x03 || n || Y_0 ..
     /// Y_{n-1}`, then `Yb` if there is one.
-    fn statement_xof(keys: &[PublicKey<TestSuite>], key_commitment: Option<ToyGroup>) -> Shake256 {
+    fn statement_xof(
+        keys: &[PublicKey<TestSuite>],
+        key_commitment: Option<Element<TestSuite>>,
+    ) -> Shake256 {
         let mut xof = Shake256::default()
             .chain(TestSuite::SUITE_ID)
             .chain([0x03])
@@ -806,12 +818,12 @@ pub(crate) mod tests {
         ring: &Ring<TestSuite>,
         values: impl IntoIterator<Item = ToyGroup>,
         nonce: ToyGroup,
-    ) -> ToyGroup {
+    ) -> Element<TestSuite> {
         let products = ring.bases.iter().zip(values);
-        products
+        let sum = products
             .map(|(base, value)| *base * value)
-            .sum::<ToyGroup>()
-            + ring.blinding_base * nonce
+            .sum::<ToyGroup>();
+        Element::new(sum + ring.blinding_base * nonce)
     }
 
     /// The rows of `d` for an index: 1 at the digit, 0 at each other place.
@@ -831,7 +843,7 @@ pub(crate) mod tests {
         selectors: &[Row<TestSuite>],
         nonces: &Nonces<TestSuite>,
         blinding: ToyGroup,
-        key_commitment: ToyGroup,
+        key_commitment: Element<TestSuite>,
     ) -> Membership {
         let digits = ring.digits();
         let entries = |entry: fn(ToyGroup, ToyGroup) -> ToyGroup| {
@@ -862,7 +874,7 @@ pub(crate) mod tests {
             }
             let slot_key = ring.keys[slot.min(ring.keys.len() - 1)];
             for (coefficient, term) in coefficients.iter_mut().zip(&polynomial) {
-                *coefficient += (key_commitment - slot_key) * term;
+                *coefficient += (key_commitment.into_item() - slot_key) * term;
             }
         }
 
@@ -875,7 +887,7 @@ pub(crate) mod tests {
                 cross_nonce,
             ),
             squares: commit(ring, entries(|_, mask| -mask.square()), squares_nonce),
-            coefficients,
+            coefficients: coefficients.into_iter().map(Element::new).collect(),
             responses: Vec::new(),
             masks_opening: ToyGroup::ZERO,
             squares_opening: ToyGroup::ZERO,
@@ -905,7 +917,7 @@ pub(crate) mod tests {
     fn affine_forgery(
         ring: &Ring<TestSuite>,
         blinding: &SecretScalar<TestSuite>,
-        key_commitment: ToyGroup,
+        key_commitment: Element<TestSuite>,
     ) -> Membership {
         let half = ToyGroup::from(2).invert().unwrap();
         let mut selectors = selector_rows(0, ring.digits());
@@ -953,7 +965,7 @@ pub(crate) mod tests {
     fn two_row_proof(
         ring: &Ring<TestSuite>,
         blinding: &SecretScalar<TestSuite>,
-        key_commitment: ToyGroup,
+        key_commitment: Element<TestSuite>,
         masked_keys_factor: [ToyGroup; 2],
         second_row: impl Fn(ToyGroup) -> [ToyGroup; BASE - 1],
         yb_power: fn(ToyGroup) -> ToyGroup,
@@ -972,7 +984,10 @@ pub(crate) mod tests {
         proof.coefficients = vec![
             ring.blinding_base * nonces.coefficients[0] - masked_keys * masked_keys_factor[0],
             ring.blinding_base * nonces.coefficients[1] - masked_keys * masked_keys_factor[1],
-        ];
+        ]
+        .into_iter()
+        .map(Element::new)
+        .collect();
         let c = proof.challenge(ring, &key_commitment);
         proof.responses = masks[1..].to_vec();
         proof.responses.extend(second_row(c));
@@ -990,7 +1005,7 @@ pub(crate) mod tests {
     fn extra_row_forgery(
         ring: &Ring<TestSuite>,
         blinding: &SecretScalar<TestSuite>,
-        key_commitment: ToyGroup,
+        key_commitment: Element<TestSuite>,
     ) -> Membership {
         let half = ToyGroup::from(2).invert().unwrap();
         two_row_proof(
@@ -1011,7 +1026,7 @@ pub(crate) mod tests {
     fn scaled_key_forgery(
         ring: &Ring<TestSuite>,
         blinding: &SecretScalar<TestSuite>,
-        key_commitment: ToyGroup,
+        key_commitment: Element<TestSuite>,
     ) -> Membership {
         two_row_proof(
             ring,
@@ -1101,14 +1116,16 @@ pub(crate) mod tests {
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
         let proof = Membership::prove(&ring, 2, &blinding).unwrap();
-        let fails =
-            |ring: &Ring<TestSuite>, key_commitment: ToyGroup, proof: &Membership, name: &str| {
-                assert_eq!(
-                    proof.verify(ring, key_commitment),
-                    Err(Error::VerificationFailure),
-                    "{name}"
-                );
-            };
+        let fails = |ring: &Ring<TestSuite>,
+                     key_commitment: Element<TestSuite>,
+                     proof: &Membership,
+                     name: &str| {
+            assert_eq!(
+                proof.verify(ring, key_commitment),
+                Err(Error::VerificationFailure),
+                "{name}"
+            );
+        };
 
         fails(&ring, key_commitment + ToyGroup::ONE, &proof, "Yb");
 
@@ -1271,8 +1288,9 @@ pub(crate) mod tests {
         let ring = ring(6);
         let blinding = blinding(77);
         let half = ToyGroup::from(2).invert().unwrap();
-        let key_commitment =
-            (ring.keys[0] + ring.keys[1]) * half + blinding.mul_element(ring.blinding_base);
+        let key_commitment = Element::new(
+            (ring.keys[0] + ring.keys[1]) * half + blinding.mul_element(ring.blinding_base),
+        );
         let proof = affine_forgery(&ring, &blinding, key_commitment);
 
         let c = proof.challenge(&ring, &key_commitment);
@@ -1296,8 +1314,9 @@ pub(crate) mod tests {
         let ring = ring(4);
         let blinding = blinding(77);
         let half = ToyGroup::from(2).invert().unwrap();
-        let key_commitment =
-            (ring.keys[0] + ring.keys[3]) * half + blinding.mul_element(ring.blinding_base);
+        let key_commitment = Element::new(
+            (ring.keys[0] + ring.keys[3]) * half + blinding.mul_element(ring.blinding_base),
+        );
         let proof = extra_row_forgery(&ring, &blinding, key_commitment);
         let c = proof.challenge(&ring, &key_commitment);
 
@@ -1468,13 +1487,14 @@ pub(crate) mod tests {
         let mut bytes = vec![0; proof.encoded_len()];
         proof.encode(&mut bytes).unwrap();
 
-        let mut parts = vec![
+        let commitments = [
             proof.masks,
             proof.selectors,
             proof.cross_terms,
             proof.squares,
         ];
-        parts.extend(&proof.coefficients);
+        let elements = commitments.iter().chain(&proof.coefficients);
+        let mut parts: Vec<_> = elements.map(|element| element.into_item()).collect();
         parts.extend(&proof.responses);
         parts.extend([
             proof.masks_opening,
@@ -1785,7 +1805,7 @@ pub(crate) mod tests {
     /// membership proof for the blinding factor of the Pedersen VRF proof.
     fn item_with(
         secret: &SecretKey<TestSuite>,
-        membership: impl FnOnce(&SecretScalar<TestSuite>, ToyGroup) -> Membership,
+        membership: impl FnOnce(&SecretScalar<TestSuite>, Element<TestSuite>) -> Membership,
     ) -> BatchItem<TestSuite> {
         let ios = &io_pairs(secret)[..1];
         let (pedersen, blinding) = pedersen::Proof::prove(ios, AD, secret);
@@ -1908,6 +1928,71 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// A decoded proof has the bytes of each of its elements, and the
+    /// verifier of a batch hashes each of them two times. A hash or an
+    /// encoder that encodes an element again gives the same value, and it
+    /// costs one encoding. A proof with the bytes of the elements of another
+    /// proof shows that the challenge, the encoder and the hash of the batch
+    /// weights read the stored bytes.
+    #[test]
+    fn membership_hashes_and_encoder_read_the_stored_bytes() {
+        let ring = ring(6);
+        let blinding = blinding(77);
+        let key_commitment = commitment_of(&ring, 2, &blinding);
+        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
+
+        let mut shown = proof.clone();
+        shown.masks += ToyGroup::from(1);
+        shown.selectors += ToyGroup::from(2);
+        shown.cross_terms += ToyGroup::from(3);
+        shown.squares += ToyGroup::from(4);
+        shown.coefficients[0] += ToyGroup::from(5);
+        shown.coefficients[1] += ToyGroup::from(6);
+        let shown_key_commitment = key_commitment + ToyGroup::from(7);
+
+        let with_bytes_of = |element: &Element<TestSuite>, shown: &Element<TestSuite>| {
+            Element::with_bytes(element.into_item(), shown.to_bytes())
+        };
+        let coefficients = proof.coefficients.iter().zip(&shown.coefficients);
+        let other_bytes = Membership {
+            masks: with_bytes_of(&proof.masks, &shown.masks),
+            selectors: with_bytes_of(&proof.selectors, &shown.selectors),
+            cross_terms: with_bytes_of(&proof.cross_terms, &shown.cross_terms),
+            squares: with_bytes_of(&proof.squares, &shown.squares),
+            coefficients: coefficients
+                .map(|(element, shown)| with_bytes_of(element, shown))
+                .collect(),
+            ..proof.clone()
+        };
+        let other_bytes_key_commitment = with_bytes_of(&key_commitment, &shown_key_commitment);
+
+        assert_eq!(
+            other_bytes.challenge(&ring, &other_bytes_key_commitment),
+            shown.challenge(&ring, &shown_key_commitment)
+        );
+
+        let encoded = |proof: &Membership| {
+            let mut bytes = vec![0; proof.encoded_len()];
+            proof.encode(&mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(encoded(&other_bytes), encoded(&shown));
+
+        let pedersen = honest_items(&ring, 1)[0].pedersen;
+        let weights = |key_commitment, membership: &Membership| {
+            let items = [BatchItem {
+                pedersen,
+                key_commitment,
+                membership: membership.clone(),
+            }];
+            batch_weights(&ring, &items).next().unwrap()
+        };
+        assert_eq!(
+            weights(other_bytes_key_commitment, &other_bytes),
+            weights(shown_key_commitment, &shown)
+        );
     }
 
     /// The tag keeps the hash of the weights apart from the challenge and

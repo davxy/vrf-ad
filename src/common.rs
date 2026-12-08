@@ -3,8 +3,8 @@
 use crate::{Element, IoPair, PublicKey, Scalar, SecretScalar, Suite};
 use core::iter;
 use digest::{ExtendableOutput, Update, XofReader};
+use group::Group;
 use group::ff::{Field, PrimeField};
-use group::{Group, GroupEncoding};
 use zeroize::Zeroize;
 
 /// Domain separation tags. Each hash absorbs its tag as one byte, after
@@ -191,12 +191,13 @@ pub(crate) fn nonce<S: Suite>(
 pub(crate) fn pairs<S: Suite>(
     public: Option<PublicKey<S>>,
     ios: &[IoPair<S>],
-) -> impl Iterator<Item = (Element<S>, Element<S>)> + '_ {
-    let key_pair = public.map(|public| (Element::<S>::generator(), public.into_element()));
-    key_pair.into_iter().chain(
-        ios.iter()
-            .map(|pair| (pair.input.into_element(), pair.output.into_element())),
-    )
+) -> impl Iterator<Item = (S::Group, S::Group)> + '_ {
+    let key_pair = public.map(|public| (S::Group::generator(), public.into_element().into_item()));
+    let io_pairs = ios.iter().map(|pair| {
+        let (input, output) = (pair.input.into_element(), pair.output.into_element());
+        (input.into_item(), output.into_item())
+    });
+    key_pair.into_iter().chain(io_pairs)
 }
 
 /// Transcript of a statement: `SUITE_ID || scheme || n || I_1 || O_1 .. I_n

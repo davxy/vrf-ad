@@ -15,16 +15,25 @@ impl<S: Suite> Input<S> {
     /// Hash `data` with [`Suite::hash_to_group`]. Returns
     /// [`Error::InvalidData`] for the identity.
     pub fn new(data: &[u8]) -> Result<Self, Error> {
-        let element = S::hash_to_group(data);
-        if bool::from(element.is_identity()) {
+        let item = S::hash_to_group(data);
+        if bool::from(item.is_identity()) {
             return Err(Error::InvalidData);
         }
-        Ok(Self(element))
+        Ok(Self(Element::new(item)))
     }
 
     /// The element.
     pub fn into_element(self) -> Element<S> {
         self.0
+    }
+}
+
+#[cfg(test)]
+impl<S: Suite> Input<S> {
+    /// An input with the bytes of another element (see
+    /// [`Element::with_bytes`]).
+    pub(crate) fn from_element(element: Element<S>) -> Self {
+        Self(element)
     }
 }
 
@@ -35,7 +44,7 @@ pub struct Output<S: Suite>(pub(crate) Element<S>);
 impl<S: Suite> Output<S> {
     /// Wrap an element. Returns [`Error::InvalidData`] for the identity.
     pub fn from_element(element: Element<S>) -> Result<Self, Error> {
-        if bool::from(element.is_identity()) {
+        if bool::from(element.into_item().is_identity()) {
             return Err(Error::InvalidData);
         }
         Ok(Self(element))
@@ -43,14 +52,12 @@ impl<S: Suite> Output<S> {
 
     /// Decode an output. Returns [`Error::InvalidData`] if the decoder of the
     /// group rejects `bytes`, or for the identity.
-    pub fn from_bytes(bytes: &<Element<S> as GroupEncoding>::Repr) -> Result<Self, Error> {
-        Option::from(Element::<S>::from_bytes(bytes))
-            .ok_or(Error::InvalidData)
-            .and_then(Self::from_element)
+    pub fn from_bytes(bytes: &<S::Group as GroupEncoding>::Repr) -> Result<Self, Error> {
+        Element::from_bytes(bytes).and_then(Self::from_element)
     }
 
     /// The encoding of the element.
-    pub fn to_bytes(&self) -> <Element<S> as GroupEncoding>::Repr {
+    pub fn to_bytes(&self) -> <S::Group as GroupEncoding>::Repr {
         self.0.to_bytes()
     }
 
@@ -89,6 +96,7 @@ impl<S: Suite> AsRef<[IoPair<S>]> for IoPair<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::statement;
     use crate::testing::{TestSuite, ToyGroup};
     use shake::Shake256;
 
@@ -117,7 +125,8 @@ mod tests {
         );
 
         let input = Input::<TestSuite>::new(b"data").unwrap();
-        assert_eq!(input.into_element(), TestSuite::hash_to_group(b"data"));
+        let hash = TestSuite::hash_to_group(b"data");
+        assert_eq!(input.into_element().into_item(), hash);
     }
 
     /// No key gives the identity as an output, and the pair of two identities
@@ -127,7 +136,7 @@ mod tests {
     fn identity_output_rejected() {
         let identity = ToyGroup::identity();
         assert_eq!(
-            Output::<TestSuite>::from_element(identity),
+            Output::<TestSuite>::from_element(Element::new(identity)),
             Err(Error::InvalidData)
         );
         assert_eq!(
@@ -137,7 +146,7 @@ mod tests {
 
         let generator = ToyGroup::generator();
         let output = Output::<TestSuite>::from_bytes(&generator.to_bytes()).unwrap();
-        assert_eq!(output.into_element(), generator);
+        assert_eq!(output.into_element().into_item(), generator);
         assert_eq!(output.to_bytes(), generator.to_bytes());
     }
 
@@ -145,9 +154,49 @@ mod tests {
     /// two outputs must give two hashes.
     #[test]
     fn hash_depends_on_output() {
-        let hash = |element: ToyGroup| Output::<TestSuite>::from_element(element).unwrap().hash();
+        let hash = |item: ToyGroup| {
+            let output = Output::<TestSuite>::from_element(Element::new(item));
+            output.unwrap().hash()
+        };
         let generator_hash: [u8; 32] = hash(ToyGroup::generator());
         assert_ne!(generator_hash, hash(ToyGroup::generator().double()));
+    }
+
+    /// A hash that encodes the output again gives the same value, and it
+    /// costs one encoding for each call. An output with the bytes of another
+    /// element shows that `to_bytes` and `hash` read the stored bytes.
+    #[test]
+    fn output_reads_the_stored_bytes() {
+        let (item, shown) = (ToyGroup::generator(), ToyGroup::generator().double());
+        let output = Output::<TestSuite>(Element::with_bytes(item, shown.to_bytes()));
+        let shown = Output::<TestSuite>::from_element(Element::new(shown)).unwrap();
+        assert_eq!(output.to_bytes(), shown.to_bytes());
+        assert_eq!(output.hash::<32>(), shown.hash::<32>());
+    }
+
+    /// The statement hash of each proof absorbs each input and each output.
+    /// It must read their stored bytes, so that a proof encodes no element
+    /// of its pairs. A pair with the bytes of two other elements shows it.
+    #[test]
+    fn statement_reads_the_stored_bytes() {
+        let hash = |input, output| {
+            let pair = IoPair::<TestSuite> {
+                input: Input(input),
+                output: Output(output),
+            };
+            let mut hash = [0; 32];
+            statement(Tag::TinyVrf, None, &[pair], b"ad").squeeze(&mut hash);
+            hash
+        };
+        let [input, output, shown_input, shown_output] = [3, 5, 7, 11].map(ToyGroup::from);
+        let with_other_bytes = hash(
+            Element::with_bytes(input, shown_input.to_bytes()),
+            Element::with_bytes(output, shown_output.to_bytes()),
+        );
+        assert_eq!(
+            with_other_bytes,
+            hash(Element::new(shown_input), Element::new(shown_output))
+        );
     }
 
     /// A prover takes `impl AsRef<[IoPair]>`, so one pair must be the
@@ -156,7 +205,8 @@ mod tests {
     #[test]
     fn pair_is_a_slice_of_one_pair() {
         let input = Input::<TestSuite>::new(b"data").unwrap();
-        let output = Output::<TestSuite>::from_element(ToyGroup::generator()).unwrap();
+        let output =
+            Output::<TestSuite>::from_element(Element::new(ToyGroup::generator())).unwrap();
         let pair = IoPair { input, output };
         assert_eq!(pair.as_ref(), &[pair]);
     }

@@ -6,7 +6,7 @@ use crate::common::{
     MAX_SECURITY_LEN, Tag, challenge, nonce, pairs, scalar_from_le_bytes, statement, weights,
 };
 use crate::msm::linear_combination;
-use crate::{Error, IoPair, PublicKey, Scalar, SecretKey, Suite};
+use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, Suite};
 use group::ff::PrimeField;
 
 /// Tiny VRF proof. The encoding is `c` as `SECURITY_LEN` little-endian bytes,
@@ -33,7 +33,8 @@ impl<S: Suite> Proof<S> {
             .zip(weights::<S>(&transcript))
             .map(|((input, _), weight)| (input, weight));
         let merged_input = linear_combination::<S>(weighted_inputs);
-        let c = challenge::<S>(transcript, &[nonce.mul_element(merged_input)]);
+        let commitment = Element::new(nonce.mul_element(merged_input));
+        let c = challenge::<S>(transcript, &[commitment]);
         let s = nonce.response(
             scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]),
             secret.scalar(),
@@ -57,7 +58,7 @@ impl<S: Suite> Proof<S> {
             .flat_map(|((input, output), weight)| {
                 [(input, weight * self.s), (output, -(weight * c))]
             });
-        let commitment = linear_combination::<S>(terms);
+        let commitment = Element::new(linear_combination::<S>(terms));
         if challenge::<S>(transcript, &[commitment]) != self.c {
             return Err(Error::VerificationFailure);
         }
@@ -182,21 +183,24 @@ mod tests {
         let public = key.public_key();
         let [first, second, _] = io_pairs(&key);
         let difference = ToyGroup::generator();
+        let first_output = first.output.into_element().into_item();
+        let second_output = second.output.into_element().into_item();
         let forged = [
             IoPair {
                 input: first.input,
-                output: Output::from_element(first.output.into_element() + difference).unwrap(),
+                output: Output::from_element(Element::new(first_output + difference)).unwrap(),
             },
             IoPair {
                 input: second.input,
-                output: Output::from_element(second.output.into_element() - difference).unwrap(),
+                output: Output::from_element(Element::new(second_output - difference)).unwrap(),
             },
         ];
 
         let transcript = statement::<TestSuite>(Tag::TinyVrf, Some(public), &forged, AD);
         let nonce = Scalar::<TestSuite>::from(7);
         let unweighted_input: ToyGroup = pairs(Some(public), &forged).map(|(input, _)| input).sum();
-        let c = challenge::<TestSuite>(transcript, &[unweighted_input * nonce]);
+        let commitment = Element::new(unweighted_input * nonce);
+        let c = challenge::<TestSuite>(transcript, &[commitment]);
         let s = nonce + scalar_from_le_bytes::<TestSuite>(&c[..TestSuite::SECURITY_LEN]) * scalar;
         assert_eq!(
             Proof { c, s }.verify(forged, AD, &public),
