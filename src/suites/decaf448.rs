@@ -112,4 +112,11 @@ mod tests {
         proof.encode(&mut bytes).unwrap();
         assert_eq!(Proof::decode(&bytes), Ok(proof));
     }
+
+    /// An element and a scalar have 56 bytes.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn ring_proof_round_trip() {
+        crate::ring::tests::proof_round_trip::<Decaf448Shake256>(20 * 56);
+    }
 }

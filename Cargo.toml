@@ -50,3 +50,8 @@ required-features = ["bandersnatch", "decaf448"]
 name = "pedersen"
 harness = false
 required-features = ["bandersnatch", "decaf448"]
+
+[[bench]]
+name = "ring"
+harness = false
+required-features = ["alloc", "bandersnatch", "decaf448"]

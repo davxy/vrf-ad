@@ -4,13 +4,13 @@
 #[cfg(feature = "alloc")]
 use self::pippenger::{MIN_TERMS, pippenger};
 use self::straus::straus;
-use crate::{Element, Scalar, Suite};
+use crate::{Scalar, Suite};
 
 /// `sum_i scalar_i * element_i`: Pippenger from `MIN_TERMS` terms with
 /// `alloc`, else Straus. Variable time: use it only for public values.
 pub(crate) fn linear_combination<S: Suite>(
-    terms: impl IntoIterator<Item = (Element<S>, Scalar<S>)>,
-) -> Element<S> {
+    terms: impl IntoIterator<Item = (S::Group, Scalar<S>)>,
+) -> S::Group {
     #[cfg(feature = "alloc")]
     let terms = {
         let terms: alloc::vec::Vec<_> = terms.into_iter().collect();
@@ -27,7 +27,7 @@ pub(crate) fn linear_combination<S: Suite>(
 /// Hyperelliptic Curve Cryptography, Algorithm 9.23.
 mod straus {
     use crate::common::{MAX_INTEGER_LEN, scalar_to_le_bytes};
-    use crate::{Element, Scalar, Suite};
+    use crate::{Scalar, Suite};
     use group::Group;
     use group::ff::{Field, PrimeField};
 
@@ -38,11 +38,11 @@ mod straus {
     /// `sum_i scalar_i * element_i`, with one pass for each group of
     /// `GROUP_LEN` terms.
     pub(super) fn straus<S: Suite>(
-        terms: impl IntoIterator<Item = (Element<S>, Scalar<S>)>,
-    ) -> Element<S> {
+        terms: impl IntoIterator<Item = (S::Group, Scalar<S>)>,
+    ) -> S::Group {
         let mut terms = terms.into_iter();
-        let mut group = [(Element::<S>::identity(), Scalar::<S>::ZERO); GROUP_LEN];
-        let mut sum = Element::<S>::identity();
+        let mut group = [(S::Group::identity(), Scalar::<S>::ZERO); GROUP_LEN];
+        let mut sum = S::Group::identity();
         loop {
             let mut len = 0;
             for (slot, term) in group.iter_mut().zip(&mut terms) {
@@ -59,8 +59,8 @@ mod straus {
     /// One Straus pass. Entry `index` of the table is the sum of the elements
     /// of the terms `j` with the bit `j` of `index` set. Each column of scalar
     /// bits gives one index.
-    fn pass<S: Suite>(terms: &[(Element<S>, Scalar<S>)]) -> Element<S> {
-        let mut table = [Element::<S>::identity(); 1 << GROUP_LEN];
+    fn pass<S: Suite>(terms: &[(S::Group, Scalar<S>)]) -> S::Group {
+        let mut table = [S::Group::identity(); 1 << GROUP_LEN];
         for index in 1_usize..1 << terms.len() {
             let lowest = index.trailing_zeros() as usize;
             table[index] = table[index & (index - 1)] + terms[lowest].0;
@@ -75,7 +75,7 @@ mod straus {
             })
         };
 
-        let mut sum = Element::<S>::identity();
+        let mut sum = S::Group::identity();
         let columns = (0..Scalar::<S>::NUM_BITS as usize).rev().map(column);
         for index in columns.skip_while(|&index| index == 0) {
             sum = sum.double();
@@ -150,7 +150,7 @@ mod straus {
 #[cfg(feature = "alloc")]
 mod pippenger {
     use crate::common::scalar_to_le_bytes;
-    use crate::{Element, Scalar, Suite};
+    use crate::{Scalar, Suite};
     use alloc::vec;
     use alloc::vec::Vec;
     use group::Group;
@@ -160,7 +160,7 @@ mod pippenger {
 
     /// `sum_i scalar_i * element_i`. Variable time: use it only for public
     /// values.
-    pub(super) fn pippenger<S: Suite>(terms: &[(Element<S>, Scalar<S>)]) -> Element<S> {
+    pub(super) fn pippenger<S: Suite>(terms: &[(S::Group, Scalar<S>)]) -> S::Group {
         with_window::<S>(terms, window(terms.len()))
     }
 
@@ -171,7 +171,7 @@ mod pippenger {
 
     /// For each window of bits, from the most significant: add each element to
     /// the bucket of its digit, then add `digit * bucket` for each bucket.
-    fn with_window<S: Suite>(terms: &[(Element<S>, Scalar<S>)], window: usize) -> Element<S> {
+    fn with_window<S: Suite>(terms: &[(S::Group, Scalar<S>)], window: usize) -> S::Group {
         let scalars: Vec<_> = terms
             .iter()
             .map(|(_, scalar)| scalar_to_le_bytes(scalar))
@@ -187,20 +187,20 @@ mod pippenger {
             })
         };
 
-        let mut buckets = vec![Element::<S>::identity(); (1 << window) - 1];
-        let mut sum = Element::<S>::identity();
+        let mut buckets = vec![S::Group::identity(); (1 << window) - 1];
+        let mut sum = S::Group::identity();
         for start in (0..bit_len).step_by(window).rev() {
             for _ in 0..window {
                 sum = sum.double();
             }
-            buckets.fill(Element::<S>::identity());
+            buckets.fill(S::Group::identity());
             for ((element, _), bytes) in terms.iter().zip(&scalars) {
                 let digit = digit(bytes, start);
                 if digit != 0 {
                     buckets[digit - 1] += element;
                 }
             }
-            let mut running = Element::<S>::identity();
+            let mut running = S::Group::identity();
             for bucket in buckets.iter().rev() {
                 running += bucket;
                 sum += running;

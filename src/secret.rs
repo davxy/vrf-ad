@@ -29,7 +29,7 @@ impl<S: Suite> SecretScalar<S> {
 
     /// `self * element`. The time depends on the backend: the Bandersnatch
     /// suites use double-and-add, which runs in variable time.
-    pub fn mul_element(&self, element: Element<S>) -> Element<S> {
+    pub fn mul_element(&self, element: S::Group) -> S::Group {
         element * self.0
     }
 
@@ -76,7 +76,8 @@ impl<S: Suite> SecretKey<S> {
     }
 
     fn from_secret(scalar: SecretScalar<S>) -> Result<Self, Error> {
-        let public = PublicKey::from_element(scalar.mul_element(Element::<S>::generator()))?;
+        let element = Element::new(scalar.mul_element(S::Group::generator()));
+        let public = PublicKey::from_element(element)?;
         Ok(Self { scalar, public })
     }
 
@@ -122,7 +123,8 @@ impl<S: Suite> SecretKey<S> {
     pub fn output(&self, input: Input<S>) -> Output<S> {
         // Not the identity: the group has prime order, and neither factor is
         // zero or the identity.
-        Output(self.scalar.mul_element(input.into_element()))
+        let item = self.scalar.mul_element(input.into_element().into_item());
+        Output(Element::new(item))
     }
 
     /// The VRF input and output of `input`.
@@ -186,7 +188,7 @@ mod tests {
         let scalar = Scalar::<TestSuite>::from(0x5eed);
         let key = SecretKey::<TestSuite>::from_scalar(scalar).unwrap();
         assert_eq!(
-            key.public_key().into_element(),
+            key.public_key().into_element().into_item(),
             ToyGroup::generator() * scalar
         );
     }
@@ -199,8 +201,8 @@ mod tests {
         let key = SecretKey::<TestSuite>::from_scalar(scalar).unwrap();
         let input = Input::<TestSuite>::new(b"data").unwrap();
         assert_eq!(
-            key.output(input).into_element(),
-            input.into_element() * scalar
+            key.output(input).into_element().into_item(),
+            input.into_element().into_item() * scalar
         );
         assert_eq!(
             key.io_pair(input),

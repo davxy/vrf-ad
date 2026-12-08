@@ -4,8 +4,8 @@
 //! The `bandersnatch` feature adds the `suites::bandersnatch` module, with
 //! arkworks as the backend. It needs `alloc`. The `decaf448` feature adds the
 //! `suites::decaf448` module, with `ed448-goldilocks` as the backend. The
-//! `alloc` feature makes the proofs with many I/O pairs faster. No feature is
-//! on by default.
+//! `alloc` feature adds the [`ring`] module and makes the proofs with many
+//! I/O pairs faster. No feature is on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -17,12 +17,15 @@ extern crate alloc;
 #[cfg(feature = "bandersnatch")]
 mod arkworks;
 mod common;
+mod element;
 #[cfg(feature = "bandersnatch")]
 mod hash_to_curve;
 mod io;
 mod msm;
 pub mod pedersen;
 mod public;
+#[cfg(feature = "alloc")]
+pub mod ring;
 mod secret;
 pub mod suites;
 pub mod tiny;
@@ -32,6 +35,7 @@ mod xof;
 #[cfg(test)]
 mod testing;
 
+pub use element::Element;
 pub use io::{Input, IoPair, Output};
 pub use public::PublicKey;
 pub use secret::{SecretKey, SecretScalar};
@@ -41,11 +45,8 @@ use digest::ExtendableOutput;
 use group::{Group, GroupEncoding, prime::PrimeGroup};
 use zeroize::Zeroize;
 
-/// Group element of a suite.
-pub type Element<S> = <S as Suite>::Group;
-
 /// Scalar of a suite.
-pub type Scalar<S> = <Element<S> as Group>::Scalar;
+pub type Scalar<S> = <<S as Suite>::Group as Group>::Scalar;
 
 /// Error of the crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +148,7 @@ mod tests {
     pub(crate) use suite_tests;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct SuiteValue<S: Suite>(Element<S>, PhantomData<S>);
+    struct SuiteValue<S: Suite>(S::Group, PhantomData<S>);
 
     fn assert_value_traits<T: Copy + Eq + Debug + Send + Sync + 'static>() {}
 
@@ -218,7 +219,7 @@ mod tests {
     pub(crate) fn generator_bytes_encode_the_generator<S: Suite>() {
         assert_eq!(
             S::generator_bytes().as_ref(),
-            Element::<S>::generator().to_bytes().as_ref()
+            S::Group::generator().to_bytes().as_ref()
         );
     }
 

@@ -41,8 +41,9 @@ impl<S: Suite> Proof<S> {
         blinding_input.tag(Tag::PedersenBlinding);
         let blinding = nonce::<S>(secret.scalar(), blinding_input);
         let blinding_base = S::blinding_base();
-        let key_commitment =
-            secret.public_key().into_element() + blinding.mul_element(blinding_base);
+        let key_commitment = Element::new(
+            secret.public_key().into_element().into_item() + blinding.mul_element(blinding_base),
+        );
         transcript.absorb_element(&key_commitment);
 
         let weighted_inputs = pairs(None, ios)
@@ -51,9 +52,11 @@ impl<S: Suite> Proof<S> {
         let merged_input = linear_combination::<S>(weighted_inputs);
         let key_nonce = nonce::<S>(secret.scalar(), transcript.clone());
         let blinding_nonce = nonce::<S>(&blinding, transcript.clone());
-        let r = key_nonce.mul_element(Element::<S>::generator())
-            + blinding_nonce.mul_element(blinding_base);
-        let ok = key_nonce.mul_element(merged_input);
+        let r = Element::new(
+            key_nonce.mul_element(S::Group::generator())
+                + blinding_nonce.mul_element(blinding_base),
+        );
+        let ok = Element::new(key_nonce.mul_element(merged_input));
         let c = challenge::<S>(transcript, &[r, ok]);
         let c = scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]);
         let proof = Self {
@@ -75,12 +78,12 @@ impl<S: Suite> Proof<S> {
             |((input, output), weight)| [(input, weight * self.s), (output, -(weight * c))],
         );
         let key_terms = [
-            (Element::<S>::generator(), self.s),
+            (S::Group::generator(), self.s),
             (S::blinding_base(), self.sb),
-            (self.key_commitment, -c),
+            (self.key_commitment.into_item(), -c),
         ];
-        if linear_combination::<S>(output_terms) != self.ok
-            || linear_combination::<S>(key_terms) != self.r
+        if linear_combination::<S>(output_terms) != self.ok.into_item()
+            || linear_combination::<S>(key_terms) != self.r.into_item()
         {
             return Err(Error::VerificationFailure);
         }
@@ -135,7 +138,7 @@ impl<S: Suite> Proof<S> {
         let (ok, bytes) = bytes.split_at(element_len::<S>());
         let (s, sb) = bytes.split_at(scalar_len::<S>());
         let key_commitment = decode_element::<S>(key_commitment)?;
-        if bool::from(key_commitment.is_identity()) {
+        if bool::from(key_commitment.into_item().is_identity()) {
             return Err(Error::InvalidData);
         }
         Ok(Self {
@@ -164,14 +167,23 @@ impl<S: Suite> BatchItem<S> {
     pub fn new(ios: impl AsRef<[IoPair<S>]>, ad: impl AsRef<[u8]>, proof: &Proof<S>) -> Self {
         let ios = ios.as_ref();
         let (transcript, challenge) = proof.transcript_and_challenge(ios, ad.as_ref());
-        let weighted_pairs = || pairs(None, ios).zip(weights::<S>(&transcript));
-        let merged_input = weighted_pairs().map(|((input, _), weight)| (input, weight));
-        let merged_output = weighted_pairs().map(|((_, output), weight)| (output, weight));
+        let (merged_input, merged_output) = match ios {
+            [pair] => (pair.input.into_element(), pair.output.into_element()),
+            _ => {
+                let weighted_pairs = || pairs(None, ios).zip(weights::<S>(&transcript));
+                let inputs = weighted_pairs().map(|((input, _), weight)| (input, weight));
+                let outputs = weighted_pairs().map(|((_, output), weight)| (output, weight));
+                (
+                    Element::new(linear_combination::<S>(inputs)),
+                    Element::new(linear_combination::<S>(outputs)),
+                )
+            }
+        };
         Self {
             proof: *proof,
             challenge,
-            merged_input: linear_combination::<S>(merged_input),
-            merged_output: linear_combination::<S>(merged_output),
+            merged_input,
+            merged_output,
         }
     }
 }
@@ -196,15 +208,21 @@ pub fn verify_batch<S: Suite>(items: &[BatchItem<S>]) -> Result<(), Error> {
     let item_terms = weighted_items().flat_map(|(item, (output_weight, key_weight))| {
         let proof = &item.proof;
         [
-            (item.merged_output, output_weight * item.challenge),
-            (proof.ok, output_weight),
-            (item.merged_input, -(output_weight * proof.s)),
-            (proof.key_commitment, key_weight * item.challenge),
-            (proof.r, key_weight),
+            (
+                item.merged_output.into_item(),
+                output_weight * item.challenge,
+            ),
+            (proof.ok.into_item(), output_weight),
+            (item.merged_input.into_item(), -(output_weight * proof.s)),
+            (
+                proof.key_commitment.into_item(),
+                key_weight * item.challenge,
+            ),
+            (proof.r.into_item(), key_weight),
         ]
     });
     let shared_terms = [
-        (Element::<S>::generator(), -generator_scalar),
+        (S::Group::generator(), -generator_scalar),
         (S::blinding_base(), -blinding_base_scalar),
     ];
     if !bool::from(linear_combination::<S>(item_terms.chain(shared_terms)).is_identity()) {
@@ -246,23 +264,21 @@ fn batch_weights<S: Suite>(
     iter::from_fn(move || Some((scalars.next()?, scalars.next()?)))
 }
 
-fn element_len<S: Suite>() -> usize {
-    <Element<S> as GroupEncoding>::Repr::default()
-        .as_ref()
-        .len()
+pub(crate) fn element_len<S: Suite>() -> usize {
+    <S::Group as GroupEncoding>::Repr::default().as_ref().len()
 }
 
-fn scalar_len<S: Suite>() -> usize {
+pub(crate) fn scalar_len<S: Suite>() -> usize {
     <Scalar<S> as PrimeField>::Repr::default().as_ref().len()
 }
 
-fn decode_element<S: Suite>(bytes: &[u8]) -> Result<Element<S>, Error> {
-    let mut repr = <Element<S> as GroupEncoding>::Repr::default();
+pub(crate) fn decode_element<S: Suite>(bytes: &[u8]) -> Result<Element<S>, Error> {
+    let mut repr = <S::Group as GroupEncoding>::Repr::default();
     repr.as_mut().copy_from_slice(bytes);
-    Option::from(Element::<S>::from_bytes(&repr)).ok_or(Error::InvalidData)
+    Element::from_bytes(&repr)
 }
 
-fn decode_scalar<S: Suite>(bytes: &[u8]) -> Result<Scalar<S>, Error> {
+pub(crate) fn decode_scalar<S: Suite>(bytes: &[u8]) -> Result<Scalar<S>, Error> {
     let mut repr = <Scalar<S> as PrimeField>::Repr::default();
     repr.as_mut().copy_from_slice(bytes);
     Option::from(Scalar::<S>::from_repr(repr)).ok_or(Error::InvalidData)
@@ -316,10 +332,11 @@ mod tests {
     fn blinding_opens_key_commitment() {
         let key = key();
         let (proof, blinding) = Proof::prove(io_pairs(&key), AD, &key);
-        let public = key.public_key().into_element();
-        assert_ne!(proof.key_commitment(), public);
+        let public = key.public_key().into_element().into_item();
+        let key_commitment = proof.key_commitment().into_item();
+        assert_ne!(key_commitment, public);
         assert_eq!(
-            proof.key_commitment(),
+            key_commitment,
             public + blinding.mul_element(TestSuite::blinding_base())
         );
     }
@@ -378,7 +395,8 @@ mod tests {
         let factors = [1111, 2222].map(Scalar::<TestSuite>::from);
         let ios = factors.map(|factor| IoPair {
             input,
-            output: Output::from_element(input.into_element() * factor).unwrap(),
+            output: Output::from_element(Element::new(input.into_element().into_item() * factor))
+                .unwrap(),
         });
         let transcript = statement::<TestSuite>(Tag::PedersenVrf, None, &ios, AD);
         let mut weights = weights::<TestSuite>(&transcript);
@@ -398,9 +416,11 @@ mod tests {
         let ios: [IoPair<TestSuite>; 0] = [];
         let (key_nonce, blinding_nonce) = (ToyGroup::from(7), ToyGroup::from(11));
         let forged = Proof::<TestSuite> {
-            key_commitment: ToyGroup::identity(),
-            r: ToyGroup::generator() * key_nonce + TestSuite::blinding_base() * blinding_nonce,
-            ok: ToyGroup::identity(),
+            key_commitment: Element::new(ToyGroup::identity()),
+            r: Element::new(
+                ToyGroup::generator() * key_nonce + TestSuite::blinding_base() * blinding_nonce,
+            ),
+            ok: Element::new(ToyGroup::identity()),
             s: key_nonce,
             sb: blinding_nonce,
         };
@@ -499,9 +519,73 @@ mod tests {
         let item = &mut items[3];
         item.proof.s += difference;
         item.proof.sb -= difference
-            * (item.merged_input + ToyGroup::generator())
+            * (item.merged_input.into_item() + ToyGroup::generator())
             * TestSuite::blinding_base().invert().unwrap();
         assert_eq!(verify_batch(&items), Err(Error::VerificationFailure));
+    }
+
+    /// `element` with the bytes of `shown`.
+    fn with_bytes_of(element: Element<TestSuite>, shown: Element<TestSuite>) -> Element<TestSuite> {
+        Element::with_bytes(element.into_item(), shown.to_bytes())
+    }
+
+    /// A decoded proof has the bytes of each of its elements. A hash or an
+    /// encoder that encodes an element again gives the same value, and it
+    /// costs one encoding. A proof with the bytes of the elements of another
+    /// proof shows that the challenge, the encoder and the hash of the batch
+    /// weights read the stored bytes.
+    #[test]
+    fn hashes_and_encoder_read_the_stored_bytes() {
+        let key = key();
+        let ios = io_pairs(&key);
+        let (proof, _) = Proof::prove(ios, AD, &key);
+        let mut shown = proof;
+        shown.key_commitment += ToyGroup::from(1);
+        shown.r += ToyGroup::from(2);
+        shown.ok += ToyGroup::from(3);
+        let other_bytes = Proof {
+            key_commitment: with_bytes_of(proof.key_commitment, shown.key_commitment),
+            r: with_bytes_of(proof.r, shown.r),
+            ok: with_bytes_of(proof.ok, shown.ok),
+            ..proof
+        };
+
+        let challenge = |proof: &Proof<TestSuite>| proof.transcript_and_challenge(&ios, AD).1;
+        assert_eq!(challenge(&other_bytes), challenge(&shown));
+
+        let encoded = |proof: &Proof<TestSuite>| {
+            let mut bytes = [0; 40];
+            proof.encode(&mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(encoded(&other_bytes), encoded(&shown));
+
+        let weights = |proof: &Proof<TestSuite>| {
+            let items = [BatchItem::new(ios, AD, proof)];
+            batch_weights(&batch_transcript(&items)).next().unwrap()
+        };
+        assert_eq!(weights(&other_bytes), weights(&shown));
+    }
+
+    /// With one pair the merged pair is the pair itself. The batch item must
+    /// take it with its bytes, so that a batch of such proofs encodes no
+    /// element. A pair with the bytes of two other elements shows it.
+    #[test]
+    fn batch_item_of_one_pair_takes_its_bytes() {
+        let key = key();
+        let [pair, shown, _] = io_pairs(&key);
+        let (input, output) = (pair.input.into_element(), pair.output.into_element());
+        let (shown_input, shown_output) = (shown.input.into_element(), shown.output.into_element());
+        let ios = [IoPair {
+            input: Input::from_element(with_bytes_of(input, shown_input)),
+            output: Output(with_bytes_of(output, shown_output)),
+        }];
+        let (proof, _) = Proof::prove(pair, AD, &key);
+        let item = BatchItem::new(ios, AD, &proof);
+        assert_eq!(item.merged_input, input);
+        assert_eq!(item.merged_input.to_bytes(), shown_input.to_bytes());
+        assert_eq!(item.merged_output, output);
+        assert_eq!(item.merged_output.to_bytes(), shown_output.to_bytes());
     }
 
     /// The bytes of a proof must decode to the same proof, also with no pair,
