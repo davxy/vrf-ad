@@ -5,7 +5,7 @@
 //! [BCC+15](https://eprint.iacr.org/2015/643) with digits in base 4. The
 //! verifier reads each key of the ring.
 
-use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes};
+use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes, short_scalars};
 use crate::msm::linear_combination;
 use crate::pedersen::{self, decode_element, decode_scalar, element_len, scalar_len};
 use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, SecretScalar, Suite};
@@ -193,6 +193,16 @@ fn challenge_scalar<S: Suite>(
     scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN])
 }
 
+/// `first * prod_j rows[j][k_j]` for each slot `k` in turn.
+fn slot_products<S: Suite>(rows: &[Row<S>], first: Scalar<S>) -> Vec<Scalar<S>> {
+    rows.iter().fold(vec![first], |products, row| {
+        let extended = row
+            .iter()
+            .flat_map(|response| products.iter().map(move |product| *product * response));
+        extended.collect()
+    })
+}
+
 /// Proof that `Yb = Y_l + b * B` for an index `l` of a [`Ring`] with `m`
 /// digits.
 ///
@@ -313,11 +323,7 @@ impl<S: Suite> MembershipProof<S> {
     /// Verify the proof for `ring` and `Yb = key_commitment`. Returns
     /// [`Error::VerificationFailure`] if it is not valid.
     pub fn verify(&self, ring: &Ring<S>, key_commitment: Element<S>) -> Result<(), Error> {
-        if self.coefficients.len() != ring.digits() {
-            return Err(Error::VerificationFailure);
-        }
-        let c = self.challenge(ring, &key_commitment);
-        let rows = self.rows(c);
+        let (c, rows) = self.challenge_and_rows(ring, &key_commitment)?;
         if !self.masks_equation(ring, c, &rows)
             || !self.squares_equation(ring, c, &rows)
             || !self.key_equation(ring, key_commitment, c, &rows)
@@ -325,6 +331,21 @@ impl<S: Suite> MembershipProof<S> {
             return Err(Error::VerificationFailure);
         }
         Ok(())
+    }
+
+    /// The challenge and the rows of `f`. Returns
+    /// [`Error::VerificationFailure`] if the proof has another number of
+    /// digits than the ring: the bases bind no other row.
+    fn challenge_and_rows(
+        &self,
+        ring: &Ring<S>,
+        key_commitment: &Element<S>,
+    ) -> Result<(Scalar<S>, Vec<Row<S>>), Error> {
+        if self.coefficients.len() != ring.digits() {
+            return Err(Error::VerificationFailure);
+        }
+        let c = self.challenge(ring, key_commitment);
+        Ok((c, self.rows(c)))
     }
 
     fn challenge(&self, ring: &Ring<S>, key_commitment: &Element<S>) -> Scalar<S> {
@@ -376,12 +397,7 @@ impl<S: Suite> MembershipProof<S> {
         c: Scalar<S>,
         rows: &[Row<S>],
     ) -> bool {
-        let slot_products = rows.iter().fold(vec![Scalar::<S>::ONE], |products, row| {
-            let extended = row
-                .iter()
-                .flat_map(|response| products.iter().map(move |product| *product * response));
-            extended.collect()
-        });
+        let slot_products = slot_products::<S>(rows, Scalar::<S>::ONE);
         let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_products));
         let powers = powers::<S>(c, rows.len() + 1);
         let coefficient_terms = self.coefficients.iter().copied().zip(&powers);
@@ -545,12 +561,130 @@ impl<S: Suite> Proof<S> {
     }
 }
 
+/// Ring VRF proof with the hashes of its Pedersen VRF statement, for
+/// [`verify_batch`].
+#[derive(Debug, Clone)]
+pub struct BatchItem<S: Suite> {
+    pedersen: pedersen::BatchItem<S>,
+    key_commitment: Element<S>,
+    membership: MembershipProof<S>,
+}
+
+impl<S: Suite> BatchItem<S> {
+    /// Prepare `proof` for `ios` and `ad` (see [`pedersen::BatchItem::new`]).
+    pub fn new(ios: impl AsRef<[IoPair<S>]>, ad: impl AsRef<[u8]>, proof: &Proof<S>) -> Self {
+        Self {
+            pedersen: pedersen::BatchItem::new(ios, ad, &proof.pedersen),
+            key_commitment: proof.pedersen.key_commitment(),
+            membership: proof.membership.clone(),
+        }
+    }
+}
+
+/// Verify the proofs of `items` for `ring`: [`pedersen::verify_batch`], then
+/// one linear combination of `n + 4m + 1` terms and `m + 5` terms for each
+/// proof, for a ring of `n` keys with `m` digits. With the weights `(u, v,
+/// w)` of each proof, the sum over the proofs of
+///
+/// ```text
+/// u * (Com(f; za) - c * Cd - Ca)
+///   + v * (Com(f * (c - f); zp) - c * Cp - Cq)
+///   + w * (c^m * Yb - sum_k (prod_j f[j][k_j]) * Y_k - sum_j c^j * X_j - z * B)
+/// ```
+///
+/// must be the identity. Returns [`Error::VerificationFailure`] if a proof is
+/// not valid, except with a probability of about `2^-(8 * SECURITY_LEN)`.
+pub fn verify_batch<S: Suite>(ring: &Ring<S>, items: &[BatchItem<S>]) -> Result<(), Error> {
+    let pedersen_items: Vec<_> = items.iter().map(|item| item.pedersen).collect();
+    pedersen::verify_batch(&pedersen_items)?;
+
+    let digits = ring.digits();
+    let mut base_scalars = vec![Scalar::<S>::ZERO; ring.bases.len()];
+    let mut blinding_base_scalar = Scalar::<S>::ZERO;
+    let mut slot_scalars = vec![Scalar::<S>::ZERO; BASE.pow(digits as u32)];
+    let mut item_terms = Vec::with_capacity(items.len() * (digits + 5));
+    let weights = batch_weights(ring, items);
+    for (item, [masks_weight, squares_weight, key_weight]) in items.iter().zip(weights) {
+        let proof = &item.membership;
+        let (c, rows) = proof.challenge_and_rows(ring, &item.key_commitment)?;
+        for (scalar, response) in base_scalars.iter_mut().zip(rows.iter().flatten()) {
+            *scalar += *response * (masks_weight + squares_weight * (c - response));
+        }
+        blinding_base_scalar += masks_weight * proof.masks_opening
+            + squares_weight * proof.squares_opening
+            - key_weight * proof.key_opening;
+        let slot_products = slot_products::<S>(&rows, key_weight);
+        for (scalar, product) in slot_scalars.iter_mut().zip(slot_products) {
+            *scalar += product;
+        }
+
+        let powers = powers::<S>(c, digits + 1);
+        item_terms.extend([
+            (proof.masks, -masks_weight),
+            (proof.selectors, -(masks_weight * c)),
+            (proof.cross_terms, -(squares_weight * c)),
+            (proof.squares, -squares_weight),
+            (item.key_commitment, key_weight * powers[digits]),
+        ]);
+        let coefficient_terms = proof.coefficients.iter().zip(&powers);
+        item_terms.extend(
+            coefficient_terms.map(|(coefficient, power)| (*coefficient, -(key_weight * power))),
+        );
+    }
+
+    let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_scalars));
+    let terms = ring
+        .commitment_terms(base_scalars, blinding_base_scalar)
+        .chain(key_terms.map(|(key, sum)| (key, -sum)))
+        .chain(item_terms);
+    if !bool::from(linear_combination::<S>(terms).is_identity()) {
+        return Err(Error::VerificationFailure);
+    }
+    Ok(())
+}
+
+/// The weights `(u, v, w)` of the three equations of each item: short scalars
+/// of `XOF(ring transcript || Tag::BatchVerify || items)`, with `Yb || Ca ||
+/// Cd || Cp || Cq || X_0 .. X_{m-1} || f || za || zp || z` for each item.
+fn batch_weights<S: Suite>(
+    ring: &Ring<S>,
+    items: &[BatchItem<S>],
+) -> impl Iterator<Item = [Scalar<S>; 3]> + use<S> {
+    let mut transcript = ring.transcript.clone();
+    transcript.tag(Tag::BatchVerify);
+    for item in items {
+        let proof = &item.membership;
+        let commitments = [
+            item.key_commitment,
+            proof.masks,
+            proof.selectors,
+            proof.cross_terms,
+            proof.squares,
+        ];
+        for element in commitments.iter().chain(&proof.coefficients) {
+            transcript.absorb_element(element);
+        }
+        let openings = [
+            proof.masks_opening,
+            proof.squares_opening,
+            proof.key_opening,
+        ];
+        for scalar in proof.responses.iter().chain(&openings) {
+            transcript.absorb(scalar.to_repr().as_ref());
+        }
+    }
+    let mut scalars = short_scalars(transcript);
+    iter::from_fn(move || Some([scalars.next()?, scalars.next()?, scalars.next()?]))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::Input;
     use crate::testing::{TestSuite, ToyGroup};
-    use digest::{ExtendableOutput, Update};
+    use alloc::format;
+    use core::slice;
+    use digest::{ExtendableOutput, Update, XofReader};
     use shake::Shake256;
 
     type Membership = MembershipProof<TestSuite>;
@@ -563,9 +697,10 @@ pub(crate) mod tests {
 
     /// The toy group is its own scalar field, and its hash to the group is
     /// not the hash of a suite. A suite calls this test, so that the Ring VRF
-    /// proof runs on its group and has the length that its users expect. A
-    /// ring of 5 keys has 2 digits: the Pedersen VRF proof has 3 elements and
-    /// 2 scalars, and the membership proof has 6 elements and 9 scalars.
+    /// proof and its batch run on its group, and the proof has the length
+    /// that its users expect. A ring of 5 keys has 2 digits: the Pedersen VRF
+    /// proof has 3 elements and 2 scalars, and the membership proof has 6
+    /// elements and 9 scalars.
     #[allow(dead_code, reason = "only the suites call it, and each has a feature")]
     pub(crate) fn proof_round_trip<S: Suite>(encoded_len: usize) {
         let secrets: Vec<_> = (1..=5)
@@ -575,6 +710,7 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         keys.swap(1, 2);
         let other_ring = Ring::new(&keys).unwrap();
+        let mut items = Vec::new();
         for secret in [&secrets[0], &secrets[4]] {
             let ios = [secret.io_pair(Input::new(b"input").unwrap())];
             let proof = Proof::prove(ios, AD, secret, &ring).unwrap();
@@ -591,8 +727,14 @@ pub(crate) mod tests {
             assert_eq!(proof.encoded_len(), encoded_len);
             let mut bytes = vec![0; encoded_len];
             proof.encode(&mut bytes).unwrap();
-            assert_eq!(Proof::decode(&bytes), Ok(proof));
+            assert_eq!(Proof::decode(&bytes).as_ref(), Ok(&proof));
+            items.push(BatchItem::new(ios, AD, &proof));
         }
+        assert_eq!(verify_batch(&ring, &items), Ok(()));
+        assert_eq!(
+            verify_batch(&other_ring, &items),
+            Err(Error::VerificationFailure)
+        );
     }
 
     /// The secret key of the ring key `index`.
@@ -756,6 +898,129 @@ pub(crate) mod tests {
                 .map(|(nonce, power)| *nonce * power)
                 .sum::<ToyGroup>();
         proof
+    }
+
+    /// A proof with the row `(1/2, 1/2, 0, 0)` of `d` for the first digit,
+    /// for `Yb = (Y_0 + Y_1) / 2 + b * B`.
+    fn affine_forgery(
+        ring: &Ring<TestSuite>,
+        blinding: &SecretScalar<TestSuite>,
+        key_commitment: ToyGroup,
+    ) -> Membership {
+        let half = ToyGroup::from(2).invert().unwrap();
+        let mut selectors = selector_rows(0, ring.digits());
+        selectors[0] = [half, half, ToyGroup::ZERO, ToyGroup::ZERO];
+        let statement = ring.statement(&key_commitment);
+        let nonces = Nonces::new(&statement, ring.digits(), 0, blinding);
+        reference_proof(
+            ring,
+            &selectors,
+            &nonces,
+            *blinding.expose_secret(),
+            key_commitment,
+        )
+    }
+
+    /// The commitments of a proof for the index 0 of a ring of 4 keys, which
+    /// has one digit, from nonces for two digits. The other parts are zero.
+    fn one_row_commitments(ring: &Ring<TestSuite>, nonces: &Nonces<TestSuite>) -> Membership {
+        let [masks_nonce, selectors_nonce, cross_nonce, squares_nonce] = nonces.commitments;
+        let masks = nonces.masks[0];
+        let selector = |value: usize| ToyGroup::from(u64::from(value == 0));
+        Membership {
+            masks: commit(ring, masks, masks_nonce),
+            selectors: commit(ring, (0..BASE).map(selector), selectors_nonce),
+            cross_terms: commit(
+                ring,
+                (0..BASE).map(|value| {
+                    masks[value] * (ToyGroup::ONE - selector(value) - selector(value))
+                }),
+                cross_nonce,
+            ),
+            squares: commit(ring, masks.map(|mask| -mask.square()), squares_nonce),
+            coefficients: Vec::new(),
+            responses: Vec::new(),
+            masks_opening: ToyGroup::ZERO,
+            squares_opening: ToyGroup::ZERO,
+            key_opening: ToyGroup::ZERO,
+        }
+    }
+
+    /// A proof with two rows for a ring of 4 keys: the row of the index 0,
+    /// and a free row with the responses `second_row`. `masked_keys_factor`
+    /// is the factor of `sum_k a[0][k] * Y_k` in `X_0` and in `X_1`, and `z =
+    /// b * yb_power - t_0 - t_1 * c`.
+    fn two_row_proof(
+        ring: &Ring<TestSuite>,
+        blinding: &SecretScalar<TestSuite>,
+        key_commitment: ToyGroup,
+        masked_keys_factor: [ToyGroup; 2],
+        second_row: impl Fn(ToyGroup) -> [ToyGroup; BASE - 1],
+        yb_power: fn(ToyGroup) -> ToyGroup,
+    ) -> Membership {
+        let nonces = Nonces::new(&ring.statement(&key_commitment), 2, 0, blinding);
+        let [masks_nonce, selectors_nonce, cross_nonce, squares_nonce] = nonces.commitments;
+        let masks = nonces.masks[0];
+        let masked_keys: ToyGroup = ring
+            .keys
+            .iter()
+            .zip(masks)
+            .map(|(key, mask)| *key * mask)
+            .sum();
+
+        let mut proof = one_row_commitments(ring, &nonces);
+        proof.coefficients = vec![
+            ring.blinding_base * nonces.coefficients[0] - masked_keys * masked_keys_factor[0],
+            ring.blinding_base * nonces.coefficients[1] - masked_keys * masked_keys_factor[1],
+        ];
+        let c = proof.challenge(ring, &key_commitment);
+        proof.responses = masks[1..].to_vec();
+        proof.responses.extend(second_row(c));
+        proof.masks_opening = selectors_nonce * c + masks_nonce;
+        proof.squares_opening = cross_nonce * c + squares_nonce;
+        proof.key_opening = *blinding.expose_secret() * yb_power(c)
+            - nonces.coefficients[0]
+            - nonces.coefficients[1] * c;
+        proof
+    }
+
+    /// A proof with two rows for a ring of 4 keys, which has one digit: the
+    /// row of the index 0, and the free row `(c/2, c/2, 0, 0)`, for `Yb =
+    /// (Y_0 + Y_3) / 2 + b * B`. Each equation of `verify` holds for it.
+    fn extra_row_forgery(
+        ring: &Ring<TestSuite>,
+        blinding: &SecretScalar<TestSuite>,
+        key_commitment: ToyGroup,
+    ) -> Membership {
+        let half = ToyGroup::from(2).invert().unwrap();
+        two_row_proof(
+            ring,
+            blinding,
+            key_commitment,
+            [ToyGroup::ZERO, half],
+            |c| [c * half, ToyGroup::ZERO, ToyGroup::ZERO],
+            |c| c.square(),
+        )
+    }
+
+    /// A proof with two rows for a ring of 4 keys: the row of the index 0,
+    /// and the free row `(2, c - 2, 0, 0)`, for `Yb = 2 * Y_0 + b * B`. The
+    /// batch equation holds for it, if the batch reads the 4 slot products
+    /// and the 4 responses of a ring with one digit: the factor `f[1][0] = 2`
+    /// is then on each slot product.
+    fn scaled_key_forgery(
+        ring: &Ring<TestSuite>,
+        blinding: &SecretScalar<TestSuite>,
+        key_commitment: ToyGroup,
+    ) -> Membership {
+        two_row_proof(
+            ring,
+            blinding,
+            key_commitment,
+            [ToyGroup::from(2), ToyGroup::ZERO],
+            |c| [c - ToyGroup::from(2), ToyGroup::ZERO, ToyGroup::ZERO],
+            |c| c,
+        )
     }
 
     /// A member must prove its key at each index of each ring: a ring of one
@@ -1008,17 +1273,7 @@ pub(crate) mod tests {
         let half = ToyGroup::from(2).invert().unwrap();
         let key_commitment =
             (ring.keys[0] + ring.keys[1]) * half + blinding.mul_element(ring.blinding_base);
-        let mut selectors = selector_rows(0, ring.digits());
-        selectors[0] = [half, half, ToyGroup::ZERO, ToyGroup::ZERO];
-        let statement = ring.statement(&key_commitment);
-        let nonces = Nonces::new(&statement, ring.digits(), 0, &blinding);
-        let proof = reference_proof(
-            &ring,
-            &selectors,
-            &nonces,
-            *blinding.expose_secret(),
-            key_commitment,
-        );
+        let proof = affine_forgery(&ring, &blinding, key_commitment);
 
         let c = proof.challenge(&ring, &key_commitment);
         let rows = proof.rows(c);
@@ -1043,47 +1298,8 @@ pub(crate) mod tests {
         let half = ToyGroup::from(2).invert().unwrap();
         let key_commitment =
             (ring.keys[0] + ring.keys[3]) * half + blinding.mul_element(ring.blinding_base);
-        let nonces = Nonces::new(&ring.statement(&key_commitment), 2, 0, &blinding);
-        let [masks_nonce, selectors_nonce, cross_nonce, squares_nonce] = nonces.commitments;
-        let masks = nonces.masks[0];
-        let selector = |value: usize| ToyGroup::from(u64::from(value == 0));
-        let masked_keys: ToyGroup = ring
-            .keys
-            .iter()
-            .zip(masks)
-            .map(|(key, mask)| *key * mask)
-            .sum();
-
-        let mut proof = Membership {
-            masks: commit(&ring, masks, masks_nonce),
-            selectors: commit(&ring, (0..BASE).map(selector), selectors_nonce),
-            cross_terms: commit(
-                &ring,
-                (0..BASE).map(|value| {
-                    masks[value] * (ToyGroup::ONE - selector(value) - selector(value))
-                }),
-                cross_nonce,
-            ),
-            squares: commit(&ring, masks.map(|mask| -mask.square()), squares_nonce),
-            coefficients: vec![
-                ring.blinding_base * nonces.coefficients[0],
-                ring.blinding_base * nonces.coefficients[1] - masked_keys * half,
-            ],
-            responses: Vec::new(),
-            masks_opening: ToyGroup::ZERO,
-            squares_opening: ToyGroup::ZERO,
-            key_opening: ToyGroup::ZERO,
-        };
+        let proof = extra_row_forgery(&ring, &blinding, key_commitment);
         let c = proof.challenge(&ring, &key_commitment);
-        proof.responses = (1..BASE)
-            .map(|value| selector(value) * c + masks[value])
-            .chain([c * half, ToyGroup::ZERO, ToyGroup::ZERO])
-            .collect();
-        proof.masks_opening = selectors_nonce * c + masks_nonce;
-        proof.squares_opening = cross_nonce * c + squares_nonce;
-        proof.key_opening = *blinding.expose_secret() * c.square()
-            - nonces.coefficients[0]
-            - nonces.coefficients[1] * c;
 
         let rows = proof.rows(c);
         assert!(proof.masks_equation(&ring, c, &rows));
@@ -1548,5 +1764,279 @@ pub(crate) mod tests {
         let mut identity = bytes.clone();
         identity[..8].fill(0);
         assert_eq!(RingProof::decode(&identity), Err(Error::InvalidData));
+    }
+
+    /// Proofs of the keys of the ring in turn, with zero to three pairs and
+    /// with other `ad`.
+    fn honest_items(ring: &Ring<TestSuite>, count: usize) -> Vec<BatchItem<TestSuite>> {
+        (0..count)
+            .map(|position| {
+                let secret = secret(position % ring.keys.len());
+                let ios = io_pairs(&secret);
+                let ios = &ios[..position % 4];
+                let ad = [position as u8];
+                let proof = RingProof::prove(ios, ad, &secret, ring).unwrap();
+                BatchItem::new(ios, ad, &proof)
+            })
+            .collect()
+    }
+
+    /// A batch item for the first pair of `secret`, with `membership` as the
+    /// membership proof for the blinding factor of the Pedersen VRF proof.
+    fn item_with(
+        secret: &SecretKey<TestSuite>,
+        membership: impl FnOnce(&SecretScalar<TestSuite>, ToyGroup) -> Membership,
+    ) -> BatchItem<TestSuite> {
+        let ios = &io_pairs(secret)[..1];
+        let (pedersen, blinding) = pedersen::Proof::prove(ios, AD, secret);
+        let membership = membership(&blinding, pedersen.key_commitment());
+        let proof = RingProof {
+            pedersen,
+            membership,
+        };
+        BatchItem::new(ios, AD, &proof)
+    }
+
+    /// The key with the secret scalar `(x_first + x_second) / 2`: a new key,
+    /// which two members can make together.
+    fn blend(first: usize, second: usize) -> SecretKey<TestSuite> {
+        let scalars = [first, second].map(|index| *secret(index).scalar().expose_secret());
+        let half = ToyGroup::from(2).invert().unwrap();
+        SecretKey::from_scalar((scalars[0] + scalars[1]) * half).unwrap()
+    }
+
+    /// The batch must accept what `verify` accepts: for each count of
+    /// proofs, also none, and for rings with one, two and three digits.
+    #[test]
+    fn honest_ring_batches_verify() {
+        for len in [3, 6, 17] {
+            let ring = ring(len);
+            let items = honest_items(&ring, 9);
+            for count in [0, 1, 2, 9] {
+                assert_eq!(
+                    verify_batch(&ring, &items[..count]),
+                    Ok(()),
+                    "{len} keys, {count} proofs"
+                );
+            }
+        }
+    }
+
+    /// One invalid proof must fail the batch at each position. Each of these
+    /// proofs fails one check alone: the Pedersen VRF batch (other `ad`),
+    /// the masks equation (`za + 1`), the squares equation (the row `(1/2,
+    /// 1/2, 0, 0)` for a key that two members blend), the key equation (`z +
+    /// 1`, and a key that is not in the ring), and the challenge (a proof
+    /// for another ring). Thus the batch must do each check for each proof.
+    #[test]
+    fn one_bad_ring_proof_fails_the_batch() {
+        let keys = keys(6);
+        let ring = Ring::new(&keys).unwrap();
+        let member = secret(2);
+        let ios = &io_pairs(&member)[..1];
+        let proof = RingProof::prove(ios, AD, &member, &ring).unwrap();
+        let honest = BatchItem::new(ios, AD, &proof);
+        assert_eq!(verify_batch(&ring, slice::from_ref(&honest)), Ok(()));
+
+        let mut other_masks_opening = honest.clone();
+        other_masks_opening.membership.masks_opening += ToyGroup::ONE;
+        let mut other_key_opening = honest.clone();
+        other_key_opening.membership.key_opening += ToyGroup::ONE;
+
+        let mut other_order = keys.clone();
+        other_order.swap(0, 1);
+        let other_ring = Ring::new(&other_order).unwrap();
+        let other_ring_proof = RingProof::prove(ios, AD, &member, &other_ring).unwrap();
+
+        let bad_items = [
+            ("ad", BatchItem::new(ios, b"other data", &proof)),
+            ("masks equation", other_masks_opening),
+            (
+                "squares equation",
+                item_with(&blend(0, 1), |blinding, key_commitment| {
+                    affine_forgery(&ring, blinding, key_commitment)
+                }),
+            ),
+            ("key equation", other_key_opening),
+            (
+                "key not in the ring",
+                item_with(&secret(9), |blinding, key_commitment| {
+                    Membership::prove_for(&ring, 2, blinding, key_commitment)
+                }),
+            ),
+            ("other ring", BatchItem::new(ios, AD, &other_ring_proof)),
+        ];
+        for (name, bad_item) in bad_items {
+            for position in 0..9 {
+                let mut items = honest_items(&ring, 9);
+                items[position] = bad_item.clone();
+                assert_eq!(
+                    verify_batch(&ring, &items),
+                    Err(Error::VerificationFailure),
+                    "{name}, position {position}"
+                );
+            }
+        }
+    }
+
+    /// The bases bind only the rows of the ring, so the batch must compare
+    /// the number of digits of each proof with the ring, as `verify` does.
+    /// Else a free extra row blends two keys (see `extra_row_fails`), or it
+    /// puts a free factor on the key: `Yb = 2 * Y_0 + b * B` opens to the new
+    /// key `2 * x_0`.
+    #[test]
+    fn extra_row_fails_the_batch() {
+        let ring = ring(4);
+        let double = *secret(0).scalar().expose_secret() * ToyGroup::from(2);
+        let forged_items = [
+            item_with(&blend(0, 3), |blinding, key_commitment| {
+                extra_row_forgery(&ring, blinding, key_commitment)
+            }),
+            item_with(
+                &SecretKey::from_scalar(double).unwrap(),
+                |blinding, key_commitment| scaled_key_forgery(&ring, blinding, key_commitment),
+            ),
+        ];
+        for (forgery, forged) in forged_items.iter().enumerate() {
+            for position in [0, 1, 2] {
+                let mut items = honest_items(&ring, 3);
+                items[position] = forged.clone();
+                assert_eq!(
+                    verify_batch(&ring, &items),
+                    Err(Error::VerificationFailure),
+                    "forgery {forgery}, position {position}"
+                );
+            }
+        }
+    }
+
+    /// The tag keeps the hash of the weights apart from the challenge and
+    /// from the nonces, which also extend the transcript of the ring. Each
+    /// item gives `Yb` and then its values in the order of the encoding.
+    #[test]
+    fn ring_batch_weights_layout() {
+        let keys = keys(6);
+        let ring = Ring::new(&keys).unwrap();
+        let items = honest_items(&ring, 2);
+
+        let mut xof = statement_xof(&keys, None).chain([0x50]);
+        for item in &items {
+            xof.update(item.key_commitment.to_bytes().as_ref());
+            let mut bytes = vec![0; item.membership.encoded_len()];
+            item.membership.encode(&mut bytes).unwrap();
+            xof.update(&bytes);
+        }
+        let mut reader = xof.finalize_xof();
+        let expected: Vec<ToyGroup> = (0..6)
+            .map(|_| {
+                let mut bytes = [0; 8];
+                reader.read(&mut bytes[..TestSuite::SECURITY_LEN]);
+                ToyGroup::from(u64::from_le_bytes(bytes))
+            })
+            .collect();
+        let weights: Vec<_> = batch_weights(&ring, &items).take(2).flatten().collect();
+        assert_eq!(weights, expected);
+    }
+
+    /// The weights must differ between the proofs and between the three
+    /// equations of a proof. Else the errors of invalid proofs cancel in the
+    /// scalar of `B`, which is the sum of `u * za + v * zp - w * z`: the
+    /// same error with the signs `+` and `-` in two proofs, or in two
+    /// openings of one proof.
+    #[test]
+    fn cancelling_errors_fail_the_ring_batch() {
+        let ring = ring(6);
+        let difference = ToyGroup::from(5);
+        let openings: [fn(&mut Membership) -> &mut ToyGroup; 3] = [
+            |proof| &mut proof.masks_opening,
+            |proof| &mut proof.squares_opening,
+            |proof| &mut proof.key_opening,
+        ];
+        let fails = |items: &[BatchItem<TestSuite>], name: &str| {
+            assert_eq!(
+                verify_batch(&ring, items),
+                Err(Error::VerificationFailure),
+                "{name}"
+            );
+        };
+
+        for (index, opening) in openings.iter().enumerate() {
+            let mut items = honest_items(&ring, 4);
+            *opening(&mut items[1].membership) += difference;
+            *opening(&mut items[2].membership) -= difference;
+            fails(&items, &format!("opening {index} of two proofs"));
+        }
+
+        let mut items = honest_items(&ring, 4);
+        items[3].membership.masks_opening += difference;
+        items[3].membership.squares_opening -= difference;
+        fails(&items, "za and zp");
+
+        let mut items = honest_items(&ring, 4);
+        items[3].membership.masks_opening += difference;
+        items[3].membership.key_opening += difference;
+        fails(&items, "za and z");
+
+        let mut items = honest_items(&ring, 4);
+        items[3].membership.squares_opening += difference;
+        items[3].membership.key_opening += difference;
+        fails(&items, "zp and z");
+    }
+
+    /// If a prover can change a value of the batch and keep a weight, it can
+    /// fit invalid proofs to the weights, so that their errors cancel. Thus
+    /// each weight depends on the ring and on each value of each proof. The
+    /// challenge is not sufficient: it binds the values only at the
+    /// collision level of its length.
+    #[test]
+    fn ring_batch_weights_depend_on_each_value() {
+        let keys = keys(6);
+        let ring = Ring::new(&keys).unwrap();
+        let items = honest_items(&ring, 2);
+        let weights = |ring: &Ring<TestSuite>, items: &[BatchItem<TestSuite>]| -> Vec<ToyGroup> {
+            let weights: Vec<_> = batch_weights(ring, items).take(2).flatten().collect();
+            assert_eq!(weights.len(), 6);
+            weights
+        };
+        let differ = |name: &str, new: Vec<ToyGroup>| {
+            for (index, (old, new)) in weights(&ring, &items).into_iter().zip(new).enumerate() {
+                assert_ne!(old, new, "{name}, weight {index}");
+            }
+        };
+
+        let mut other_key = keys.clone();
+        other_key[5] = self::keys(7)[6];
+        differ("ring", weights(&Ring::new(&other_key).unwrap(), &items));
+
+        let check = |name: &str, change: &dyn Fn(&mut BatchItem<TestSuite>)| {
+            for position in 0..items.len() {
+                let mut changed = items.clone();
+                change(&mut changed[position]);
+                differ(
+                    &format!("{name} of proof {position}"),
+                    weights(&ring, &changed),
+                );
+            }
+        };
+        check("Yb", &|item| item.key_commitment += ToyGroup::ONE);
+        check("Ca", &|item| item.membership.masks += ToyGroup::ONE);
+        check("Cd", &|item| item.membership.selectors += ToyGroup::ONE);
+        check("Cp", &|item| item.membership.cross_terms += ToyGroup::ONE);
+        check("Cq", &|item| item.membership.squares += ToyGroup::ONE);
+        for digit in 0..2 {
+            check("X", &|item| {
+                item.membership.coefficients[digit] += ToyGroup::ONE
+            });
+        }
+        for response in 0..6 {
+            check("f", &|item| {
+                item.membership.responses[response] += ToyGroup::ONE
+            });
+        }
+        check("za", &|item| item.membership.masks_opening += ToyGroup::ONE);
+        check("zp", &|item| {
+            item.membership.squares_opening += ToyGroup::ONE
+        });
+        check("z", &|item| item.membership.key_opening += ToyGroup::ONE);
     }
 }
