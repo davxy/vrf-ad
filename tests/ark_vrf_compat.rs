@@ -12,6 +12,10 @@
 //! - `Input::new`, `SecretKey::io_pair` and `Output::hash`.
 //! - Tiny VRF: the proof bytes with zero to three I/O pairs, and the
 //!   verification of the proofs of the other library.
+//! - `Suite::blinding_base` against `BLINDING_BASE`.
+//! - Pedersen VRF: the proof bytes and the blinding factor with zero to
+//!   three I/O pairs, and the verification of the proofs of the other
+//!   library.
 //!
 //! Tested for the group, which v1 and v2 share:
 //!
@@ -26,6 +30,10 @@
 //!   `PublicKey` and `Output` decoders.
 //! - The strings that each library accepts as a Tiny VRF proof, with the
 //!   scalar strings as `s`.
+//! - The strings that each library accepts as a Pedersen VRF proof, with one
+//!   string of each class in each part. ark-vrf decodes a key commitment
+//!   that is the identity and rejects it in `verify`. This crate rejects it
+//!   in the decoder.
 //!
 //! Not tested:
 //!
@@ -33,13 +41,17 @@
 //!   test checks that it is `from_seed` of 32 bytes of the RNG, as in ark-vrf.
 //! - `Input::new` of data that hashes to the identity: no such data is known.
 //!   A unit test checks the rejection with a toy suite.
-//! - A Tiny VRF proof with trailing bytes: ark-vrf accepts it, and this
-//!   crate rejects it.
-//! - Thin, Pedersen and Ring VRF, and the hedged nonce. This crate does not
-//!   have them yet.
+//! - A Tiny or Pedersen VRF proof with trailing bytes: ark-vrf accepts it,
+//!   and this crate rejects it.
+//! - The Pedersen VRF batch verifier. It gives only accept or reject, and its
+//!   weights stay in the verifier. The tests of the proof bytes and of the
+//!   cross verification cover its inputs.
+//! - Thin and Ring VRF, and the hedged nonce. This crate does not have them
+//!   yet.
 
 #![cfg(feature = "bandersnatch")]
 
+use ark_vrf::pedersen::PedersenSuite;
 use ark_vrf::reexports::ark_ec::CurveGroup;
 use ark_vrf::reexports::ark_ff::{BigInteger, PrimeField as _};
 use ark_vrf::reexports::ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
@@ -51,7 +63,7 @@ use std::collections::BTreeSet;
 use vrf_ad::suites::bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
-use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, tiny};
+use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, pedersen, tiny};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
@@ -201,6 +213,62 @@ fn tiny_proofs_agree<S: Suite, A: ark_vrf::Suite>() {
     }
 }
 
+/// Each key commitment is `Y + b * B`, so the two libraries give the same
+/// Pedersen VRF proofs only with the same blinding base.
+fn blinding_bases_agree<S: Suite, A: PedersenSuite>() {
+    assert_eq!(
+        S::blinding_base().to_bytes().as_ref(),
+        ark_bytes(&A::BLINDING_BASE)
+    );
+}
+
+/// The two libraries must give the same proof bytes and the same blinding
+/// factor, because both are deterministic, and each must verify the proofs
+/// of the other. With no pair `Ok` is the identity, and from two pairs the
+/// weights merge them.
+fn pedersen_proofs_agree<S: Suite, A: PedersenSuite>() {
+    for seed in [[0; 32], [0xff; 32]] {
+        let ours = SecretKey::<S>::from_seed(seed);
+        let theirs = ark_vrf::SecretKey::<A>::from_seed(seed);
+        let inputs: Vec<_> = (0..3).map(pattern).collect();
+        let our_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| ours.io_pair(Input::new(data).unwrap()))
+            .collect();
+        let their_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| theirs.io_pair(ark_vrf::Input::new(data).unwrap()))
+            .collect();
+
+        for count in 0..=inputs.len() {
+            for ad in [vec![], pattern(200)] {
+                let context = format!("seed {seed:02x?}, {count} pairs, ad length {}", ad.len());
+                let our_ios = &our_ios[..count];
+                let their_ios = &their_ios[..count];
+
+                let (our_proof, our_blinding) = pedersen::Proof::<S>::prove(our_ios, &ad, &ours);
+                let mut our_bytes = vec![0; pedersen::Proof::<S>::encoded_len()];
+                our_proof.encode(&mut our_bytes).unwrap();
+                let (their_proof, their_blinding) =
+                    ark_vrf::pedersen::Proof::<A>::prove(their_ios, &ad, &theirs);
+                let their_bytes = ark_bytes(&their_proof);
+                assert_eq!(our_bytes, their_bytes, "{context}");
+                assert_eq!(
+                    our_blinding.expose_secret().to_repr().as_ref(),
+                    ark_bytes(their_blinding.expose_secret()),
+                    "{context}"
+                );
+
+                let their_proof = pedersen::Proof::<S>::decode(&their_bytes).unwrap();
+                assert_eq!(their_proof.verify(our_ios, &ad), Ok(()), "{context}");
+                let our_proof =
+                    ark_vrf::pedersen::Proof::<A>::deserialize_compressed(&our_bytes[..]).unwrap();
+                assert!(our_proof.verify(their_ios, &ad).is_ok(), "{context}");
+            }
+        }
+    }
+}
+
 /// Each challenge, nonce and output hash of a scheme is an output of the
 /// XOF. The transcript of an ark-vrf suite with an empty label is its XOF
 /// with no frame. The input lengths go across the SHA-512 block length, and
@@ -260,6 +328,16 @@ macro_rules! suite_tests {
             #[test]
             fn tiny_proofs_agree() {
                 super::tiny_proofs_agree::<$ours, $theirs>();
+            }
+
+            #[test]
+            fn blinding_bases_agree() {
+                super::blinding_bases_agree::<$ours, $theirs>();
+            }
+
+            #[test]
+            fn pedersen_proofs_agree() {
+                super::pedersen_proofs_agree::<$ours, $theirs>();
             }
         }
     };
@@ -505,6 +583,46 @@ fn tiny_proof_decoders_agree() {
             assert_eq!(ours.is_ok(), theirs.is_ok(), "{bytes:02x?}");
             accepted.insert(ours.is_ok());
         }
+    }
+    assert_eq!(accepted, BTreeSet::from([false, true]));
+}
+
+/// A Pedersen VRF proof that one library decodes and the other rejects
+/// verifies only in one of them. `element_decoders_agree` and
+/// `scalar_decoders_agree` compare the decoders of one part on all the
+/// strings, so each part here takes one string of each class, with valid
+/// values in the other parts. The one difference is a key commitment that is
+/// the identity.
+#[test]
+fn pedersen_proof_decoders_agree() {
+    let generator = ark_bytes(&<ArkSuite as ark_vrf::Suite>::GENERATOR);
+    let identity = ark_bytes(&ArkPoint::zero());
+    let one = ark_bytes(&ArkScalar::from(1u64));
+    let mut classes = BTreeSet::new();
+    let element_samples: Vec<_> = element_strings()
+        .filter(|bytes| classes.insert(point_bytes(bytes)))
+        .chain([identity.clone(), generator.clone()])
+        .collect();
+    let [order, _] = modulus_and_next(ArkScalar::MODULUS);
+    let scalar_samples = [ark_bytes(&-ArkScalar::from(1u64)), order];
+    let valid = [&generator, &generator, &generator, &one, &one].map(|part| part.to_vec());
+    let changed_parts = (0..3)
+        .flat_map(|part| element_samples.iter().map(move |bytes| (part, bytes)))
+        .chain((3..5).flat_map(|part| scalar_samples.iter().map(move |bytes| (part, bytes))));
+    let mut accepted = BTreeSet::new();
+    for (part, bytes) in changed_parts {
+        let mut parts = valid.clone();
+        parts[part] = bytes.clone();
+        let identity_commitment = parts[0] == identity;
+        let proof = parts.concat();
+        let ours = pedersen::Proof::<BandersnatchSha512Ell2>::decode(&proof);
+        let theirs = ark_vrf::pedersen::Proof::<ArkSuite>::deserialize_compressed(&proof[..]);
+        assert_eq!(
+            ours.is_ok(),
+            theirs.is_ok() && !identity_commitment,
+            "part {part}: {proof:02x?}"
+        );
+        accepted.insert(ours.is_ok());
     }
     assert_eq!(accepted, BTreeSet::from([false, true]));
 }

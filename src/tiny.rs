@@ -27,13 +27,13 @@ impl<S: Suite> Proof<S> {
         secret: &SecretKey<S>,
     ) -> Self {
         let (public, ios) = (secret.public_key(), ios.as_ref());
-        let transcript = statement(Tag::TinyVrf, public, ios, ad.as_ref());
+        let transcript = statement(Tag::TinyVrf, Some(public), ios, ad.as_ref());
         let nonce = nonce::<S>(secret.scalar(), transcript.clone());
-        let weighted_inputs = pairs(public, ios)
+        let weighted_inputs = pairs(Some(public), ios)
             .zip(weights::<S>(&transcript))
             .map(|((input, _), weight)| (input, weight));
         let merged_input = linear_combination::<S>(weighted_inputs);
-        let c = challenge::<S>(transcript, nonce.mul_element(merged_input));
+        let c = challenge::<S>(transcript, &[nonce.mul_element(merged_input)]);
         let s = nonce.response(
             scalar_from_le_bytes::<S>(&c[..S::SECURITY_LEN]),
             secret.scalar(),
@@ -50,13 +50,15 @@ impl<S: Suite> Proof<S> {
         public: &PublicKey<S>,
     ) -> Result<(), Error> {
         let ios = ios.as_ref();
-        let transcript = statement(Tag::TinyVrf, *public, ios, ad.as_ref());
+        let transcript = statement(Tag::TinyVrf, Some(*public), ios, ad.as_ref());
         let c = scalar_from_le_bytes::<S>(&self.c[..S::SECURITY_LEN]);
-        let terms = pairs(*public, ios).zip(weights::<S>(&transcript)).flat_map(
-            |((input, output), weight)| [(input, weight * self.s), (output, -(weight * c))],
-        );
+        let terms = pairs(Some(*public), ios)
+            .zip(weights::<S>(&transcript))
+            .flat_map(|((input, output), weight)| {
+                [(input, weight * self.s), (output, -(weight * c))]
+            });
         let commitment = linear_combination::<S>(terms);
-        if challenge::<S>(transcript, commitment) != self.c {
+        if challenge::<S>(transcript, &[commitment]) != self.c {
             return Err(Error::VerificationFailure);
         }
         Ok(())
@@ -191,10 +193,10 @@ mod tests {
             },
         ];
 
-        let transcript = statement::<TestSuite>(Tag::TinyVrf, public, &forged, AD);
+        let transcript = statement::<TestSuite>(Tag::TinyVrf, Some(public), &forged, AD);
         let nonce = Scalar::<TestSuite>::from(7);
-        let unweighted_input: ToyGroup = pairs(public, &forged).map(|(input, _)| input).sum();
-        let c = challenge::<TestSuite>(transcript, unweighted_input * nonce);
+        let unweighted_input: ToyGroup = pairs(Some(public), &forged).map(|(input, _)| input).sum();
+        let c = challenge::<TestSuite>(transcript, &[unweighted_input * nonce]);
         let s = nonce + scalar_from_le_bytes::<TestSuite>(&c[..TestSuite::SECURITY_LEN]) * scalar;
         assert_eq!(
             Proof { c, s }.verify(forged, AD, &public),
