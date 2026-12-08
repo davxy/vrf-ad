@@ -4,8 +4,8 @@
 //! The `bandersnatch` feature adds the `suites::bandersnatch` module, with
 //! arkworks as the backend. It needs `alloc`. The `decaf448` feature adds the
 //! `suites::decaf448` module, with `ed448-goldilocks` as the backend. The
-//! `alloc` feature makes the proofs with many I/O pairs faster. No feature is
-//! on by default.
+//! `alloc` feature adds the [`ring`] module and makes the proofs with many
+//! I/O pairs faster. No feature is on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -23,6 +23,8 @@ mod io;
 mod msm;
 pub mod pedersen;
 mod public;
+#[cfg(feature = "alloc")]
+pub mod ring;
 mod secret;
 pub mod suites;
 pub mod tiny;

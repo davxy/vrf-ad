@@ -246,23 +246,23 @@ fn batch_weights<S: Suite>(
     iter::from_fn(move || Some((scalars.next()?, scalars.next()?)))
 }
 
-fn element_len<S: Suite>() -> usize {
+pub(crate) fn element_len<S: Suite>() -> usize {
     <Element<S> as GroupEncoding>::Repr::default()
         .as_ref()
         .len()
 }
 
-fn scalar_len<S: Suite>() -> usize {
+pub(crate) fn scalar_len<S: Suite>() -> usize {
     <Scalar<S> as PrimeField>::Repr::default().as_ref().len()
 }
 
-fn decode_element<S: Suite>(bytes: &[u8]) -> Result<Element<S>, Error> {
+pub(crate) fn decode_element<S: Suite>(bytes: &[u8]) -> Result<Element<S>, Error> {
     let mut repr = <Element<S> as GroupEncoding>::Repr::default();
     repr.as_mut().copy_from_slice(bytes);
     Option::from(Element::<S>::from_bytes(&repr)).ok_or(Error::InvalidData)
 }
 
-fn decode_scalar<S: Suite>(bytes: &[u8]) -> Result<Scalar<S>, Error> {
+pub(crate) fn decode_scalar<S: Suite>(bytes: &[u8]) -> Result<Scalar<S>, Error> {
     let mut repr = <Scalar<S> as PrimeField>::Repr::default();
     repr.as_mut().copy_from_slice(bytes);
     Option::from(Scalar::<S>::from_repr(repr)).ok_or(Error::InvalidData)

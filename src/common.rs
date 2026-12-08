@@ -16,6 +16,10 @@ pub(crate) enum Tag {
     TinyVrf = 0x00,
     /// Statement of a Pedersen VRF proof, after `SUITE_ID` ([`statement`]).
     PedersenVrf = 0x02,
+    /// Statement of a ring membership proof, after `SUITE_ID`
+    /// ([`Ring`](crate::ring::Ring)).
+    #[cfg(feature = "alloc")]
+    RingProof = 0x03,
     /// Expansion of the secret scalar into 64 bytes, after the input of [`nonce`].
     NonceExpand = 0x10,
     /// Nonce from the expanded secret, after the input of [`nonce`]: a statement,
@@ -24,6 +28,10 @@ pub(crate) enum Tag {
     /// Blinding factor of a Pedersen VRF proof, after the statement. The
     /// result is the input of [`nonce`].
     PedersenBlinding = 0x12,
+    /// Nonces of a ring membership proof, after the statement and before
+    /// the index and a counter. The result is the input of [`nonce`].
+    #[cfg(feature = "alloc")]
+    RingNonce = 0x14,
     /// Hash of a VRF output, after `SUITE_ID` ([`Output::hash`](crate::Output::hash)).
     OutputHash = 0x20,
     /// Weights of the pairs, after the statement ([`weights`]).

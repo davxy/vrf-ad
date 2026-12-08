@@ -115,6 +115,13 @@ mod tests {
     crate::arkworks::tests::curve_tests!(Bandersnatch);
     crate::tests::suite_tests!(BandersnatchSha512Ell2);
 
+    /// An element and a scalar have 32 bytes.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn ring_proof_round_trip() {
+        crate::ring::tests::proof_round_trip::<BandersnatchSha512Ell2>(15 * 32);
+    }
+
     mod v2 {
         use super::*;
 
