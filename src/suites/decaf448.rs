@@ -117,6 +117,6 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn ring_proof_round_trip() {
-        crate::ring::tests::proof_round_trip::<Decaf448Shake256>(15 * 56);
+        crate::ring::tests::proof_round_trip::<Decaf448Shake256>(20 * 56);
     }
 }

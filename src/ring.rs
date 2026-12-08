@@ -1,13 +1,14 @@
-//! Ring membership proof: a proof that a key commitment `Yb = Y + b * B` opens
-//! to a key `Y` of a ring, with no setup. It is the one-out-of-many proof of
+//! Ring VRF: a Pedersen VRF proof, and a proof that its key commitment `Yb =
+//! Y + b * B` opens to a key `Y` of a ring, with no setup. The membership
+//! proof is the one-out-of-many proof of
 //! [GK15](https://eprint.iacr.org/2014/764) in the form of
 //! [BCC+15](https://eprint.iacr.org/2015/643) with digits in base 4. The
 //! verifier reads each key of the ring.
 
 use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes};
 use crate::msm::linear_combination;
-use crate::pedersen::{decode_element, decode_scalar, element_len, scalar_len};
-use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
+use crate::pedersen::{self, decode_element, decode_scalar, element_len, scalar_len};
+use crate::{Element, Error, IoPair, PublicKey, Scalar, SecretKey, SecretScalar, Suite};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::{array, iter};
@@ -464,51 +465,154 @@ impl<S: Suite> MembershipProof<S> {
     }
 }
 
+/// Ring VRF proof: a [Pedersen VRF proof](pedersen::Proof), and a
+/// [`MembershipProof`] that its key commitment `Yb` opens to a key of a
+/// [`Ring`]. Only `Yb` joins the two: the membership proof does not bind the
+/// pairs and the additional data, and the Pedersen VRF proof does not bind
+/// the ring. The encoding is `pedersen || membership`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof<S: Suite> {
+    pedersen: pedersen::Proof<S>,
+    membership: MembershipProof<S>,
+}
+
+impl<S: Suite> Proof<S> {
+    /// Prove that each output of `ios` is its input times the secret scalar
+    /// of a key of `ring`, with the additional data `ad`. Returns
+    /// [`Error::InvalidData`] if `ring` has not the key of `secret`. If it
+    /// has the key more than once, the proof is for the first index. The
+    /// proof is deterministic.
+    ///
+    /// The time depends on the index of the key (see
+    /// [`MembershipProof::prove`]).
+    pub fn prove(
+        ios: impl AsRef<[IoPair<S>]>,
+        ad: impl AsRef<[u8]>,
+        secret: &SecretKey<S>,
+        ring: &Ring<S>,
+    ) -> Result<Self, Error> {
+        let key = secret.public_key().into_element();
+        let index = ring.keys.iter().position(|ring_key| *ring_key == key);
+        let index = index.ok_or(Error::InvalidData)?;
+        let (pedersen, blinding) = pedersen::Proof::prove(ios, ad, secret);
+        let membership =
+            MembershipProof::prove_for(ring, index, &blinding, pedersen.key_commitment());
+        Ok(Self {
+            pedersen,
+            membership,
+        })
+    }
+
+    /// Verify the proof for `ios`, `ad` and `ring`. Returns
+    /// [`Error::VerificationFailure`] if it is not valid.
+    pub fn verify(
+        &self,
+        ios: impl AsRef<[IoPair<S>]>,
+        ad: impl AsRef<[u8]>,
+        ring: &Ring<S>,
+    ) -> Result<(), Error> {
+        self.pedersen.verify(ios, ad)?;
+        self.membership.verify(ring, self.pedersen.key_commitment())
+    }
+
+    /// Length of the encoding.
+    pub fn encoded_len(&self) -> usize {
+        pedersen::Proof::<S>::encoded_len() + self.membership.encoded_len()
+    }
+
+    /// Write the encoding into `out`. Returns [`Error::InvalidData`] if the
+    /// length of `out` is not [`Self::encoded_len`].
+    pub fn encode(&self, out: &mut [u8]) -> Result<(), Error> {
+        if out.len() != self.encoded_len() {
+            return Err(Error::InvalidData);
+        }
+        let (pedersen, membership) = out.split_at_mut(pedersen::Proof::<S>::encoded_len());
+        self.pedersen.encode(pedersen)?;
+        self.membership.encode(membership)
+    }
+
+    /// Decode a proof. Returns [`Error::InvalidData`] if `bytes` is shorter
+    /// than a Pedersen VRF proof, or if the decoder of a part rejects it
+    /// ([`pedersen::Proof::decode`], [`MembershipProof::decode`]).
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (pedersen, membership) = bytes
+            .split_at_checked(pedersen::Proof::<S>::encoded_len())
+            .ok_or(Error::InvalidData)?;
+        Ok(Self {
+            pedersen: pedersen::Proof::decode(pedersen)?,
+            membership: MembershipProof::decode(membership)?,
+        })
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::SecretKey;
+    use crate::Input;
     use crate::testing::{TestSuite, ToyGroup};
     use digest::{ExtendableOutput, Update};
     use shake::Shake256;
 
-    type Proof = MembershipProof<TestSuite>;
+    type Membership = MembershipProof<TestSuite>;
+    type RingProof = Proof<TestSuite>;
+
+    const AD: &[u8] = b"additional data";
 
     /// A part of a proof, and a change of it.
-    type Change = (&'static str, fn(&mut Proof));
+    type Change = (&'static str, fn(&mut Membership));
 
     /// The toy group is its own scalar field, and its hash to the group is
-    /// not the hash of a suite. A suite calls this test, so that the proof
-    /// runs on its group and has the length that its users expect. A ring of
-    /// 5 keys has 2 digits, and the proof has 6 elements and 9 scalars.
+    /// not the hash of a suite. A suite calls this test, so that the Ring VRF
+    /// proof runs on its group and has the length that its users expect. A
+    /// ring of 5 keys has 2 digits: the Pedersen VRF proof has 3 elements and
+    /// 2 scalars, and the membership proof has 6 elements and 9 scalars.
     #[allow(dead_code, reason = "only the suites call it, and each has a feature")]
     pub(crate) fn proof_round_trip<S: Suite>(encoded_len: usize) {
-        let keys: Vec<_> = (1..=5)
-            .map(|seed| SecretKey::<S>::from_seed([seed; 32]).public_key())
+        let secrets: Vec<_> = (1..=5)
+            .map(|seed| SecretKey::<S>::from_seed([seed; 32]))
             .collect();
+        let mut keys: Vec<_> = secrets.iter().map(SecretKey::public_key).collect();
         let ring = Ring::new(&keys).unwrap();
-        let blinding = SecretScalar::new(Scalar::<S>::from(77));
-        for index in [0, 4] {
-            let proof = MembershipProof::prove(&ring, index, &blinding).unwrap();
-            let key_commitment =
-                keys[index].into_element() + blinding.mul_element(S::blinding_base());
-            assert_eq!(proof.verify(&ring, key_commitment), Ok(()));
+        keys.swap(1, 2);
+        let other_ring = Ring::new(&keys).unwrap();
+        for secret in [&secrets[0], &secrets[4]] {
+            let ios = [secret.io_pair(Input::new(b"input").unwrap())];
+            let proof = Proof::prove(ios, AD, secret, &ring).unwrap();
+            assert_eq!(proof.verify(ios, AD, &ring), Ok(()));
             assert_eq!(
-                proof.verify(&ring, key_commitment + Element::<S>::generator()),
+                proof.verify(ios, b"other data", &ring),
+                Err(Error::VerificationFailure)
+            );
+            assert_eq!(
+                proof.verify(ios, AD, &other_ring),
                 Err(Error::VerificationFailure)
             );
 
             assert_eq!(proof.encoded_len(), encoded_len);
             let mut bytes = vec![0; encoded_len];
             proof.encode(&mut bytes).unwrap();
-            assert_eq!(MembershipProof::decode(&bytes), Ok(proof));
+            assert_eq!(Proof::decode(&bytes), Ok(proof));
         }
     }
 
+    /// The secret key of the ring key `index`.
+    fn secret(index: usize) -> SecretKey<TestSuite> {
+        SecretKey::from_seed([index as u8 + 1; 32])
+    }
+
     fn keys(len: usize) -> Vec<PublicKey<TestSuite>> {
-        (0..len)
-            .map(|index| SecretKey::from_seed([index as u8 + 1; 32]).public_key())
-            .collect()
+        (0..len).map(|index| secret(index).public_key()).collect()
+    }
+
+    fn io_pairs(secret: &SecretKey<TestSuite>) -> [IoPair<TestSuite>; 3] {
+        array::from_fn(|index| secret.io_pair(Input::new(&[index as u8]).unwrap()))
+    }
+
+    /// The encoding of a Ring VRF proof.
+    fn encoded(proof: &RingProof) -> Vec<u8> {
+        let mut bytes = vec![0; proof.encoded_len()];
+        proof.encode(&mut bytes).unwrap();
+        bytes
     }
 
     fn ring(len: usize) -> Ring<TestSuite> {
@@ -586,7 +690,7 @@ pub(crate) mod tests {
         nonces: &Nonces<TestSuite>,
         blinding: ToyGroup,
         key_commitment: ToyGroup,
-    ) -> Proof {
+    ) -> Membership {
         let digits = ring.digits();
         let entries = |entry: fn(ToyGroup, ToyGroup) -> ToyGroup| {
             let pairs = selectors
@@ -620,7 +724,7 @@ pub(crate) mod tests {
             }
         }
 
-        let mut proof = Proof {
+        let mut proof = Membership {
             masks: commit(ring, entries(|_, mask| mask), masks_nonce),
             selectors: commit(ring, entries(|selector, _| selector), selectors_nonce),
             cross_terms: commit(
@@ -663,7 +767,7 @@ pub(crate) mod tests {
             let ring = ring(len);
             for index in 0..len {
                 let blinding = blinding(1000 * len as u64 + index as u64);
-                let proof = Proof::prove(&ring, index, &blinding).unwrap();
+                let proof = Membership::prove(&ring, index, &blinding).unwrap();
                 let key_commitment = commitment_of(&ring, index, &blinding);
                 assert_eq!(
                     proof.verify(&ring, key_commitment),
@@ -694,7 +798,7 @@ pub(crate) mod tests {
                 key_commitment,
             );
             assert_eq!(
-                Proof::prove(&ring, index, &blinding),
+                Membership::prove(&ring, index, &blinding),
                 Ok(expected),
                 "{len} keys, index {index}"
             );
@@ -709,7 +813,7 @@ pub(crate) mod tests {
         let ring = ring(6);
         let key_commitment = commitment_of(&ring, 2, &blinding(77));
         for (index, blinding) in [(2, blinding(78)), (3, blinding(77)), (5, blinding(77))] {
-            let proof = Proof::prove_for(&ring, index, &blinding, key_commitment);
+            let proof = Membership::prove_for(&ring, index, &blinding, key_commitment);
             let c = proof.challenge(&ring, &key_commitment);
             let rows = proof.rows(c);
             assert!(proof.masks_equation(&ring, c, &rows));
@@ -731,9 +835,9 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Proof::prove(&ring, 2, &blinding).unwrap();
+        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
         let fails =
-            |ring: &Ring<TestSuite>, key_commitment: ToyGroup, proof: &Proof, name: &str| {
+            |ring: &Ring<TestSuite>, key_commitment: ToyGroup, proof: &Membership, name: &str| {
                 assert_eq!(
                     proof.verify(ring, key_commitment),
                     Err(Error::VerificationFailure),
@@ -797,7 +901,7 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Proof::prove(&ring, 2, &blinding).unwrap();
+        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
         let c = proof.challenge(&ring, &key_commitment);
 
         assert_ne!(proof.challenge(&ring, &(key_commitment + ToyGroup::ONE)), c);
@@ -852,7 +956,7 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Proof::prove(&ring, 2, &blinding).unwrap();
+        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
 
         let mut xof = statement_xof(&keys, Some(key_commitment)).chain([0x40]);
         let commitments = [
@@ -884,7 +988,7 @@ pub(crate) mod tests {
 
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 1, &blinding);
-        let proof = Proof::prove(&ring, 1, &blinding).unwrap();
+        let proof = Membership::prove(&ring, 1, &blinding).unwrap();
         let c = proof.challenge(&ring, &key_commitment);
         assert!(proof.key_equation(&longer, key_commitment, c, &proof.rows(c)));
         assert_eq!(
@@ -950,7 +1054,7 @@ pub(crate) mod tests {
             .map(|(key, mask)| *key * mask)
             .sum();
 
-        let mut proof = Proof {
+        let mut proof = Membership {
             masks: commit(&ring, masks, masks_nonce),
             selectors: commit(&ring, (0..BASE).map(selector), selectors_nonce),
             cross_terms: commit(
@@ -998,7 +1102,7 @@ pub(crate) mod tests {
         let blinding = blinding(77);
         let (small, large) = (ring(4), ring(5));
         for (prover_ring, verifier_ring) in [(&small, &large), (&large, &small)] {
-            let proof = Proof::prove(prover_ring, 1, &blinding).unwrap();
+            let proof = Membership::prove(prover_ring, 1, &blinding).unwrap();
             let key_commitment = commitment_of(prover_ring, 1, &blinding);
             assert_eq!(
                 proof.verify(verifier_ring, key_commitment),
@@ -1018,18 +1122,18 @@ pub(crate) mod tests {
         let ring = Ring::new(&keys).unwrap();
         let blinding = blinding(77);
         let key_commitment = commitment_of(&ring, 2, &blinding);
-        let proof = Proof::prove(&ring, 2, &blinding).unwrap();
-        assert_eq!(Proof::prove(&ring, 2, &blinding), Ok(proof.clone()));
+        let proof = Membership::prove(&ring, 2, &blinding).unwrap();
+        assert_eq!(Membership::prove(&ring, 2, &blinding), Ok(proof.clone()));
 
-        let other_index = Proof::prove(&ring, 3, &blinding).unwrap();
+        let other_index = Membership::prove(&ring, 3, &blinding).unwrap();
         assert_ne!(other_index.masks, proof.masks);
 
         keys[5] = self::keys(7)[6];
-        let other_ring = Proof::prove(&Ring::new(&keys).unwrap(), 2, &blinding).unwrap();
+        let other_ring = Membership::prove(&Ring::new(&keys).unwrap(), 2, &blinding).unwrap();
         assert_ne!(other_ring.masks, proof.masks);
 
         let other_commitment =
-            Proof::prove_for(&ring, 2, &blinding, key_commitment + ToyGroup::ONE);
+            Membership::prove_for(&ring, 2, &blinding, key_commitment + ToyGroup::ONE);
         assert_ne!(other_commitment.masks, proof.masks);
     }
 
@@ -1117,7 +1221,7 @@ pub(crate) mod tests {
     #[test]
     fn encoding_round_trip() {
         for (len, digits) in [(1, 1), (4, 1), (5, 2), (16, 2), (17, 3)] {
-            let proof = Proof::prove(&ring(len), len - 1, &blinding(9)).unwrap();
+            let proof = Membership::prove(&ring(len), len - 1, &blinding(9)).unwrap();
             let encoded_len = proof.encoded_len();
             assert_eq!(
                 encoded_len,
@@ -1133,7 +1237,7 @@ pub(crate) mod tests {
             );
             proof.encode(&mut bytes[..encoded_len]).unwrap();
             assert_eq!(
-                Proof::decode(&bytes[..encoded_len]),
+                Membership::decode(&bytes[..encoded_len]),
                 Ok(proof),
                 "{len} keys"
             );
@@ -1144,7 +1248,7 @@ pub(crate) mod tests {
     /// read each part at the same place.
     #[test]
     fn encoding_layout() {
-        let proof = Proof::prove(&ring(5), 3, &blinding(9)).unwrap();
+        let proof = Membership::prove(&ring(5), 3, &blinding(9)).unwrap();
         let mut bytes = vec![0; proof.encoded_len()];
         proof.encode(&mut bytes).unwrap();
 
@@ -1173,14 +1277,14 @@ pub(crate) mod tests {
     /// with no digit, and each part that is not reduced.
     #[test]
     fn decoder_accepts_one_encoding() {
-        let proof = Proof::prove(&ring(5), 0, &blinding(9)).unwrap();
+        let proof = Membership::prove(&ring(5), 0, &blinding(9)).unwrap();
         let mut bytes = vec![0; 120];
         proof.encode(&mut bytes).unwrap();
-        assert!(Proof::decode(&bytes).is_ok());
+        assert!(Membership::decode(&bytes).is_ok());
 
         for len in [0, 8, 56, 64, 112, 119] {
             assert_eq!(
-                Proof::decode(&bytes[..len]),
+                Membership::decode(&bytes[..len]),
                 Err(Error::InvalidData),
                 "{len} bytes"
             );
@@ -1189,7 +1293,7 @@ pub(crate) mod tests {
             let mut longer = bytes.clone();
             longer.resize(120 + extra, 0);
             assert_eq!(
-                Proof::decode(&longer),
+                Membership::decode(&longer),
                 Err(Error::InvalidData),
                 "{extra} more bytes"
             );
@@ -1198,7 +1302,7 @@ pub(crate) mod tests {
             let mut unreduced = bytes.clone();
             unreduced[8 * part..8 * part + 8].fill(0xff);
             assert_eq!(
-                Proof::decode(&unreduced),
+                Membership::decode(&unreduced),
                 Err(Error::InvalidData),
                 "part {part}"
             );
@@ -1211,8 +1315,238 @@ pub(crate) mod tests {
     fn empty_ring_and_bad_index_are_rejected() {
         assert_eq!(Ring::<TestSuite>::new(&[]).err(), Some(Error::InvalidData));
         assert_eq!(
-            Proof::prove(&ring(5), 5, &blinding(1)),
+            Membership::prove(&ring(5), 5, &blinding(1)),
             Err(Error::InvalidData)
         );
+    }
+
+    /// A member must prove its outputs with each key of a ring, and for each
+    /// number of pairs: no pair, one pair, and pairs that the weights merge.
+    #[test]
+    fn ring_proofs_verify() {
+        for len in [1, 5, 17] {
+            let ring = ring(len);
+            for index in 0..len {
+                let secret = secret(index);
+                let ios = io_pairs(&secret);
+                for count in [0, 1, 3] {
+                    let proof = RingProof::prove(&ios[..count], AD, &secret, &ring).unwrap();
+                    assert_eq!(
+                        proof.verify(&ios[..count], AD, &ring),
+                        Ok(()),
+                        "{len} keys, index {index}, {count} pairs"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The parts are the proofs of the two schemes: the Pedersen VRF proof,
+    /// and the membership proof for its blinding factor. So a verifier can
+    /// check each part with the code of its scheme, and another
+    /// implementation gets the same bytes. A ring with a repeated key gives
+    /// the proof for its first index.
+    #[test]
+    fn ring_proof_is_pedersen_and_membership() {
+        let mut keys = keys(6);
+        keys[4] = keys[2];
+        let ring = Ring::new(&keys).unwrap();
+        for index in [2, 5] {
+            let secret = secret(index);
+            let ios = io_pairs(&secret);
+            let proof = RingProof::prove(ios, AD, &secret, &ring).unwrap();
+            let (pedersen, blinding) = pedersen::Proof::prove(ios, AD, &secret);
+            assert_eq!(proof.pedersen, pedersen);
+            assert_eq!(
+                proof.membership,
+                Membership::prove(&ring, index, &blinding).unwrap(),
+                "index {index}"
+            );
+        }
+    }
+
+    /// A proof must bind the pairs, the additional data, the ring and each
+    /// of its parts. Else a proof for one statement is also valid for
+    /// another. The membership proof does not bind the pairs and `ad`, and
+    /// the Pedersen VRF proof does not bind the ring, so the verifier needs
+    /// both.
+    #[test]
+    fn changed_ring_statement_or_proof_fails() {
+        let keys = keys(6);
+        let ring = Ring::new(&keys).unwrap();
+        let secret = secret(2);
+        let ios = io_pairs(&secret);
+        let proof = RingProof::prove(ios, AD, &secret, &ring).unwrap();
+        let fails = |ios: &[IoPair<TestSuite>], ad: &[u8], ring: &Ring<TestSuite>, name: &str| {
+            assert_eq!(
+                proof.verify(ios, ad, ring),
+                Err(Error::VerificationFailure),
+                "{name}"
+            );
+        };
+
+        fails(&ios, b"other data", &ring, "ad");
+        fails(&ios[..2], AD, &ring, "fewer pairs");
+        let mut other_output = ios;
+        other_output[1].output = self::secret(3).output(ios[1].input);
+        fails(&other_output, AD, &ring, "output");
+        let mut other_input = ios;
+        other_input[1].input = Input::new(b"other input").unwrap();
+        fails(&other_input, AD, &ring, "input");
+
+        let mut other_key = keys.clone();
+        other_key[4] = self::keys(7)[6];
+        fails(&ios, AD, &Ring::new(&other_key).unwrap(), "ring key");
+        let mut other_order = keys.clone();
+        other_order.swap(0, 1);
+        fails(&ios, AD, &Ring::new(&other_order).unwrap(), "ring order");
+
+        let bytes = encoded(&proof);
+        assert_eq!(bytes.len(), 8 * (5 + 15));
+        for part in 0..bytes.len() / 8 {
+            let mut changed = bytes.clone();
+            changed[8 * part] ^= 1;
+            let changed = RingProof::decode(&changed).unwrap();
+            assert_eq!(
+                changed.verify(ios, AD, &ring),
+                Err(Error::VerificationFailure),
+                "part {part}"
+            );
+        }
+    }
+
+    /// Only `Yb` joins the two parts. Anybody has a valid Pedersen VRF proof
+    /// for its own key, and a member has a valid membership proof for its
+    /// own `Yb`. So the verifier must check the membership proof for the
+    /// `Yb` of the Pedersen VRF proof. Else a key that is not in the ring
+    /// proves an output.
+    #[test]
+    fn proof_of_non_member_fails() {
+        let ring = ring(6);
+        let outsider = secret(9);
+        let ios = io_pairs(&outsider);
+        let (pedersen, blinding) = pedersen::Proof::prove(ios, AD, &outsider);
+        assert_eq!(pedersen.verify(ios, AD), Ok(()));
+
+        let member = secret(2);
+        let member_proof = RingProof::prove(io_pairs(&member), AD, &member, &ring).unwrap();
+        let membership = member_proof.membership;
+        assert_eq!(
+            membership.verify(&ring, member_proof.pedersen.key_commitment()),
+            Ok(())
+        );
+        let forged = RingProof {
+            pedersen,
+            membership,
+        };
+        assert_eq!(
+            forged.verify(ios, AD, &ring),
+            Err(Error::VerificationFailure)
+        );
+
+        let forged = RingProof {
+            pedersen,
+            membership: Membership::prove_for(&ring, 2, &blinding, pedersen.key_commitment()),
+        };
+        assert_eq!(
+            forged.verify(ios, AD, &ring),
+            Err(Error::VerificationFailure)
+        );
+    }
+
+    /// A key that is not in the ring has no index. The prover must give an
+    /// error, and not a proof for another key or a panic.
+    #[test]
+    fn key_not_in_ring_is_rejected() {
+        let outsider = secret(9);
+        assert_eq!(
+            RingProof::prove(io_pairs(&outsider), AD, &outsider, &ring(6)),
+            Err(Error::InvalidData)
+        );
+    }
+
+    /// The bytes of a proof must decode to the same proof, for each number
+    /// of digits. The Pedersen VRF proof has 5 parts of 8 bytes. The encoder
+    /// rejects a buffer of another length before it writes, also a buffer
+    /// that is shorter than the Pedersen VRF proof.
+    #[test]
+    fn ring_proof_encoding_round_trip() {
+        for (len, digits) in [(1, 1), (5, 2), (17, 3)] {
+            let secret = secret(len - 1);
+            let proof = RingProof::prove(io_pairs(&secret), AD, &secret, &ring(len)).unwrap();
+            let encoded_len = proof.encoded_len();
+            assert_eq!(
+                encoded_len,
+                8 * 5 + 8 * (4 + digits) + 8 * (3 * digits + 3),
+                "{len} keys"
+            );
+
+            let mut bytes = vec![0xaa; encoded_len + 1];
+            assert_eq!(proof.encode(&mut bytes), Err(Error::InvalidData));
+            for len in [encoded_len - 1, 39] {
+                assert_eq!(proof.encode(&mut bytes[..len]), Err(Error::InvalidData));
+            }
+            assert_eq!(bytes, vec![0xaa; encoded_len + 1]);
+            proof.encode(&mut bytes[..encoded_len]).unwrap();
+            assert_eq!(
+                RingProof::decode(&bytes[..encoded_len]),
+                Ok(proof),
+                "{len} keys"
+            );
+        }
+    }
+
+    /// The encoding is part of the protocol: the Pedersen VRF proof, then
+    /// the membership proof, each with the encoding of its scheme.
+    #[test]
+    fn ring_proof_encoding_layout() {
+        let secret = secret(3);
+        let proof = RingProof::prove(io_pairs(&secret), AD, &secret, &ring(5)).unwrap();
+        let mut expected = vec![0; 40 + proof.membership.encoded_len()];
+        proof.pedersen.encode(&mut expected[..40]).unwrap();
+        proof.membership.encode(&mut expected[40..]).unwrap();
+        assert_eq!(encoded(&proof), expected);
+    }
+
+    /// Each proof must have one encoding, so that its bytes identify it. Thus
+    /// the decoder rejects a length that no ring gives, and each part that
+    /// its scheme rejects: a part that is not reduced, and `Yb` = identity,
+    /// which opens to the key zero for anybody.
+    #[test]
+    fn ring_proof_decoder_accepts_one_encoding() {
+        let secret = secret(0);
+        let proof = RingProof::prove(io_pairs(&secret), AD, &secret, &ring(5)).unwrap();
+        let bytes = encoded(&proof);
+        assert_eq!(bytes.len(), 160);
+        assert!(RingProof::decode(&bytes).is_ok());
+
+        for len in [0, 39, 40, 96, 127, 159] {
+            assert_eq!(
+                RingProof::decode(&bytes[..len]),
+                Err(Error::InvalidData),
+                "{len} bytes"
+            );
+        }
+        for extra in [1, 8, 31] {
+            let mut longer = bytes.clone();
+            longer.resize(160 + extra, 0);
+            assert_eq!(
+                RingProof::decode(&longer),
+                Err(Error::InvalidData),
+                "{extra} more bytes"
+            );
+        }
+        for part in 0..20 {
+            let mut unreduced = bytes.clone();
+            unreduced[8 * part..8 * part + 8].fill(0xff);
+            assert_eq!(
+                RingProof::decode(&unreduced),
+                Err(Error::InvalidData),
+                "part {part}"
+            );
+        }
+        let mut identity = bytes.clone();
+        identity[..8].fill(0);
+        assert_eq!(RingProof::decode(&identity), Err(Error::InvalidData));
     }
 }

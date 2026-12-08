@@ -119,7 +119,7 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn ring_proof_round_trip() {
-        crate::ring::tests::proof_round_trip::<BandersnatchSha512Ell2>(15 * 32);
+        crate::ring::tests::proof_round_trip::<BandersnatchSha512Ell2>(20 * 32);
     }
 
     mod v2 {
