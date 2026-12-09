@@ -3,7 +3,7 @@
 Copies from the `data/` directory of ark-vrf 0.7.0, with no change.
 
 - `srs/bls12-381-srs-2-11-uncompressed-zcash.bin`: the KZG parameters of the SNARK membership
-  proof (`ring::snark::PcsParams`), in the uncompressed arkworks encoding. Derived from the
+  proof (`snark::PcsParams`), in the uncompressed arkworks encoding. Derived from the
   [Zcash powers of tau ceremony](https://zfnd.org/conclusion-of-the-powers-of-tau-ceremony):
   6145 G1 and 2 G2 powers, a domain of 2^11, for 1791 Bandersnatch keys.
 - `vectors/bandersnatch_sha-512_ell2_ring.json` and

@@ -254,17 +254,4 @@ mod tests {
             SecretKey::from_seed(seed)
         );
     }
-
-    /// One `{:?}` on a key in the log of an application must not disclose
-    /// the scalar. The output shows the public key, which is the scalar in the
-    /// toy group, so the test uses a Bandersnatch suite.
-    #[cfg(feature = "bandersnatch")]
-    #[test]
-    fn key_debug_redacts_scalar() {
-        use crate::suites::bandersnatch::BandersnatchSha512Ell2;
-
-        let key = SecretKey::<BandersnatchSha512Ell2>::from_seed([1; 32]);
-        let output = format!("{key:?}");
-        assert!(!output.contains(&format!("{:?}", key.scalar().expose_secret())));
-    }
 }

@@ -1753,10 +1753,9 @@ mod tests {
         mixed
     }
 
-    /// A batch can hold proofs of many rings, as the batches of ark-vrf can.
-    /// It must check each proof with the ring of its item, for rings with
-    /// one, two and three digits in any order. Two equal rings at two places
-    /// are two rings for the batch.
+    /// A batch can hold proofs of many rings. It must check each proof with
+    /// the ring of its item, for rings with one, two and three digits in any
+    /// order. Two equal rings at two places are two rings for the batch.
     #[test]
     fn batches_of_many_rings_verify() {
         let rings = [ring(3), ring(6), ring(17), ring(6)];

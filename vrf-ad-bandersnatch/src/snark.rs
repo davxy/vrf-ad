@@ -12,9 +12,6 @@
 //! random source, it panics. The prover of [`Context::new_insecure`] does not
 //! blind, and its proofs show the prover.
 
-use super::{BatchItem, MembershipProof};
-use crate::common::Transcript;
-use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
 use alloc::vec::Vec;
 use ark_ec::CurveConfig;
 use ark_ec::pairing::Pairing;
@@ -22,9 +19,11 @@ use ark_ec::twisted_edwards::Affine as TeAffine;
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use backend::TwistedEdwards;
 use core::fmt;
-use digest::XofReader;
+use digest::{ExtendableOutput, Update, XofReader};
 use group::ff::PrimeField;
 use rand_core::CryptoRng;
+use vrf_ad::ring::{BatchItem, MembershipProof};
+use vrf_ad::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
 use w3f_ring_proof::multi_ring_batch_verifier::BatchVerifier;
 use w3f_ring_proof::pcs::{PCS, PcsParams as _, kzg::KZG};
 use w3f_ring_proof::piop::params::ZK_ROWS;
@@ -103,7 +102,7 @@ pub type ProverKey<S> = w3f_ring_proof::ProverKey<BaseField<S>, Kzg<S>, Affine<S
 pub type VerifierKey<S> = w3f_ring_proof::VerifierKey<BaseField<S>, Kzg<S>>;
 
 /// Ring VRF proof with the SNARK membership proof.
-pub type RingProof<S> = super::Proof<S, Proof<S>>;
+pub type RingProof<S> = vrf_ad::ring::Proof<S, Proof<S>>;
 
 /// Number of rows of the domain that do not hold keys: the 3 blinding rows,
 /// 1 row of the circuit and one row for each bit of a scalar.
@@ -221,9 +220,7 @@ impl<S: SnarkSuite> Setup<S> {
     /// `SUITE_ID || seed`. Each user of `seed` knows the trapdoor: use it only
     /// in tests.
     pub fn from_seed_insecure(min_ring_size: usize, seed: [u8; 32]) -> Self {
-        let mut transcript = Transcript::<S>::new();
-        transcript.absorb(&seed);
-        Self::from_ark_rng(min_ring_size, &mut XofRng(transcript.reader()))
+        Self::from_ark_rng(min_ring_size, &mut XofRng(seed_xof::<S>(&seed)))
     }
 
     /// Setup for at least `min_ring_size` keys, from `rng`. The caller knows
@@ -532,6 +529,14 @@ pub fn padding_key<S: SnarkSuite>() -> PublicKey<S> {
     PublicKey::from_element(Element::new(S::padding())).expect("the padding is not the identity")
 }
 
+/// XOF of the suite on `SUITE_ID || seed`.
+fn seed_xof<S: Suite>(seed: &[u8]) -> <S::Xof as ExtendableOutput>::Reader {
+    S::Xof::default()
+        .chain(S::SUITE_ID)
+        .chain(seed)
+        .finalize_xof()
+}
+
 /// RNG of arkworks on the output of an XOF.
 struct XofRng<R>(R);
 
@@ -583,16 +588,16 @@ impl<R: CryptoRng + ?Sized> ark_std::rand::RngCore for ArkRng<'_, R> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{Input, IoPair, SecretKey};
     use alloc::vec;
     use ark_ff::{AdditiveGroup, Field};
     use core::convert::Infallible;
     use rand_core::{TryCryptoRng, TryRng};
+    use vrf_ad::{Input, IoPair, SecretKey, pedersen};
 
     /// Run the generic tests of the SNARK for a suite.
     macro_rules! snark_tests {
         ($suite:ty) => {
-            $crate::ring::snark::tests::snark_tests!(
+            $crate::snark::tests::snark_tests!(
                 $suite:
                 proofs_verify_and_bind_the_statement,
                 context_blinds_and_insecure_context_repeats,
@@ -610,7 +615,7 @@ pub(crate) mod tests {
         ($suite:ty: $($name:ident),* $(,)?) => {$(
             #[test]
             fn $name() {
-                $crate::ring::snark::tests::$name::<$suite>();
+                $crate::snark::tests::$name::<$suite>();
             }
         )*};
     }
@@ -758,23 +763,37 @@ pub(crate) mod tests {
                 .map(|((ios, proof), ring)| BatchItem::new(*ios, AD, proof, &rings[ring].verifier))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(super::super::verify_batch::<S, Proof<S>>(&[]), Ok(()));
-        assert_eq!(super::super::verify_batch(&items([0, 1, 0, 1])), Ok(()));
+        assert_eq!(vrf_ad::ring::verify_batch::<S, Proof<S>>(&[]), Ok(()));
+        assert_eq!(vrf_ad::ring::verify_batch(&items([0, 1, 0, 1])), Ok(()));
         assert_eq!(
-            super::super::verify_batch(&items([0, 1, 0, 0])),
+            vrf_ad::ring::verify_batch(&items([0, 1, 0, 0])),
             Err(Error::VerificationFailure)
         );
 
         // The membership proof of another key commitment, with a valid
         // Pedersen VRF proof.
+        let encode = |proof: &RingProof<S>| {
+            let mut bytes = vec![0; proof.encoded_len()];
+            proof.encode(&mut bytes).unwrap();
+            bytes
+        };
+        let pedersen_len = pedersen::Proof::<S>::encoded_len();
+        let mut bytes = encode(&proofs[0].1);
+        bytes.truncate(pedersen_len);
+        bytes.extend_from_slice(&encode(&proofs[2].1)[pedersen_len..]);
         let mut swapped = items([0, 1, 0, 1]);
-        swapped[0].membership = swapped[2].membership.clone();
+        swapped[0] = BatchItem::new(
+            proofs[0].0,
+            AD,
+            &RingProof::decode(&bytes).unwrap(),
+            &rings[0].verifier,
+        );
         assert_eq!(
             Proof::verify_batch(&swapped),
             Err(Error::VerificationFailure)
         );
         assert_eq!(
-            super::super::verify_batch(&swapped),
+            vrf_ad::ring::verify_batch(&swapped),
             Err(Error::VerificationFailure)
         );
     }
@@ -822,9 +841,7 @@ pub(crate) mod tests {
     /// gives the same stream must give the same setup, so the adaptor must
     /// give each word of the RNG to arkworks with no change.
     pub(crate) fn rand_setup_reads_the_rng<S: SnarkSuite>() {
-        let mut transcript = Transcript::<S>::new();
-        transcript.absorb(&SETUP_SEED);
-        let mut rng = TestRng(transcript.reader());
+        let mut rng = TestRng(seed_xof::<S>(&SETUP_SEED));
         let setup_of_rng = Setup::<S>::from_rand_insecure(RING_SIZE, &mut rng);
         assert_eq!(
             ark_bytes(setup_of_rng.pcs_params()),
@@ -873,9 +890,10 @@ pub(crate) mod tests {
     pub(crate) fn decode_rejects_aliases<S: SnarkSuite>() {
         let setup = setup::<S>();
         let ring = Ring::new(&setup, 1);
-        let (_, proof) = ring.prove(0, b"input");
-        let bytes = proof.membership.to_vec();
-        assert_eq!(Proof::<S>::decode(&bytes).as_ref(), Ok(&proof.membership));
+        let blinding = SecretScalar::new(Scalar::<S>::from(5));
+        let proof = Proof::prove(&ring.prover, &ring.keys[0], &blinding).unwrap();
+        let bytes = proof.to_vec();
+        assert_eq!(Proof::<S>::decode(&bytes).as_ref(), Ok(&proof));
 
         let mut trailing = bytes.clone();
         trailing.push(0);

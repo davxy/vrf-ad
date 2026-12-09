@@ -1,0 +1,32 @@
+[package]
+name = "vrf-ad-benches"
+version.workspace = true
+edition.workspace = true
+publish = false
+autobenches = false
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+vrf-ad = { path = "../vrf-ad", features = ["alloc"] }
+vrf-ad-bandersnatch = { path = "../vrf-ad-bandersnatch" }
+vrf-ad-decaf448 = { path = "../vrf-ad-decaf448" }
+
+[[bench]]
+name = "common"
+path = "common.rs"
+harness = false
+
+[[bench]]
+name = "tiny"
+path = "tiny.rs"
+harness = false
+
+[[bench]]
+name = "pedersen"
+path = "pedersen.rs"
+harness = false
+
+[[bench]]
+name = "ring"
+path = "ring.rs"
+harness = false

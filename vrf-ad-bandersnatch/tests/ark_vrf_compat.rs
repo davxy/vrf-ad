@@ -70,8 +70,6 @@
 //! - The one-out-of-many membership proof: ark-vrf does not have it.
 //! - Thin VRF and the hedged nonce. This crate does not have them yet.
 
-#![cfg(feature = "bandersnatch")]
-
 use ark_vrf::pedersen::PedersenSuite;
 use ark_vrf::reexports::ark_ec::CurveGroup;
 use ark_vrf::reexports::ark_ff::{BigInteger, PrimeField as _};
@@ -81,10 +79,10 @@ use digest::{ExtendableOutput, Update, XofReader};
 use group::ff::PrimeField;
 use group::{Group, GroupEncoding};
 use std::collections::BTreeSet;
-use vrf_ad::suites::bandersnatch::{
+use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, pedersen, tiny};
+use vrf_ad_bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
-use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, pedersen, tiny};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
@@ -653,8 +651,8 @@ mod snark {
     use super::*;
     use ark_vrf::ring::{RingContext, RingSetup, RingSuite};
     use std::collections::BTreeMap;
-    use vrf_ad::ring::snark::{self, Context, PcsParams, RingProof, Setup, SnarkSuite};
     use vrf_ad::ring::{BatchItem, verify_batch};
+    use vrf_ad_bandersnatch::snark::{self, Context, PcsParams, RingProof, Setup, SnarkSuite};
 
     const RING_SIZE: usize = 8;
     const SEED: [u8; 32] = [0x42; 32];
