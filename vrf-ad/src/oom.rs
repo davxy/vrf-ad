@@ -23,13 +23,17 @@ type Row<S> = [Scalar<S>; BASE];
 /// Ring of public keys, prepared for the proofs.
 ///
 /// A ring of `n` keys has `4^m >= n` slots, with `m >= 1` digits. Slot `k`
-/// holds the key `k`, and each slot after the last key holds the last key.
+/// holds the key `k`, and each slot `k >= n` holds [`Suite::padding`].
 #[derive(Clone)]
 pub struct Ring<S: Suite> {
     keys: Vec<S::Group>,
     /// Commitment bases `G[j][i]`, `BASE` for each digit `j`.
     bases: Vec<S::Group>,
+    /// [`Suite::blinding_base`] and [`Suite::padding`] are stored, because a
+    /// suite with no literal for them (Decaf448) hashes to the group on each
+    /// call, and one ring serves many proofs.
     blinding_base: S::Group,
+    padding: S::Group,
     /// `SUITE_ID || Tag::RingProof || n || Y_0 .. Y_{n-1}`.
     transcript: Transcript<S>,
 }
@@ -53,6 +57,7 @@ impl<S: Suite> Ring<S> {
                 .collect(),
             bases: (0..BASE * digits).map(base::<S>).collect(),
             blinding_base: S::blinding_base(),
+            padding: S::padding(),
             transcript,
         })
     }
@@ -79,14 +84,25 @@ impl<S: Suite> Ring<S> {
         value_terms.chain([(self.blinding_base, nonce)])
     }
 
-    /// For each key, the sum of the values of its slots.
-    fn key_sums(&self, slot_values: impl IntoIterator<Item = Scalar<S>>) -> Vec<Scalar<S>> {
-        let last = self.keys.len() - 1;
-        let mut sums = vec![Scalar::<S>::ZERO; self.keys.len()];
+    /// Each key, and the padding if a slot `k >= n` has a value, with the
+    /// sum of the values of its slots.
+    fn key_terms(
+        &self,
+        slot_values: impl IntoIterator<Item = Scalar<S>>,
+    ) -> Vec<(S::Group, Scalar<S>)> {
+        let len = self.keys.len();
+        let mut terms: Vec<_> = self
+            .keys
+            .iter()
+            .map(|key| (*key, Scalar::<S>::ZERO))
+            .collect();
         for (slot, value) in slot_values.into_iter().enumerate() {
-            sums[slot.min(last)] += value;
+            if slot == len {
+                terms.push((self.padding, Scalar::<S>::ZERO));
+            }
+            terms[slot.min(len)].1 += value;
         }
-        sums
+        terms
     }
 }
 
@@ -270,8 +286,9 @@ impl<S: Suite> MembershipProof<S> for Proof<S> {
 
     /// Groups the items by ring, the items with the same `&Ring`: two equal
     /// rings at two places are two groups. For each group, one linear
-    /// combination of `n + 4m + 1` terms and `m + 5` terms for each proof, for
-    /// a ring of `n` keys with `m` digits. With the weights `(u, v, w)` of each
+    /// combination of `n + 4m + 1` terms (one more for the padding if `n <
+    /// 4^m`) and `m + 5` terms for each proof, for a ring of `n` keys with `m`
+    /// digits. With the weights `(u, v, w)` of each
     /// proof, the sum over the proofs of the group of
     ///
     /// ```text
@@ -403,11 +420,12 @@ impl<S: Suite> Proof<S> {
         let polynomials = slot_polynomials::<S>(index, &nonces.masks);
         let coefficient = |(degree, nonce): (usize, &Scalar<S>)| {
             let slot_values = polynomials.chunks_exact(digits + 1);
-            let sums = ring.key_sums(slot_values.map(|polynomial| polynomial[degree]));
+            let key_terms = ring.key_terms(slot_values.map(|polynomial| polynomial[degree]));
             // The degree of `p_k` is the number of digits that `k` shares
             // with the index, so most sums of a high degree are zero.
-            let key_terms = ring.keys.iter().copied().zip(sums);
-            let key_terms = key_terms.filter(|(_, sum)| !sum.is_zero_vartime());
+            let key_terms = key_terms
+                .into_iter()
+                .filter(|(_, sum)| !sum.is_zero_vartime());
             let key_terms = key_terms.map(|(key, sum)| (key, -sum));
             linear_combination::<S>(key_terms.chain([(ring.blinding_base, *nonce)]))
         };
@@ -512,10 +530,11 @@ impl<S: Suite> Proof<S> {
         rows: &[Row<S>],
     ) -> bool {
         let slot_products = slot_products::<S>(rows, Scalar::<S>::ONE);
-        let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_products));
+        let key_terms = ring.key_terms(slot_products);
         let powers = powers::<S>(c, rows.len() + 1);
         let coefficient_terms = self.coefficients.iter().zip(&powers);
         let terms = key_terms
+            .into_iter()
             .map(|(key, sum)| (key, -sum))
             .chain(coefficient_terms.map(|(coefficient, power)| (coefficient.into_item(), -*power)))
             .chain([
@@ -566,10 +585,10 @@ fn verify_ring_batch<S: Suite>(
         );
     }
 
-    let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_scalars));
+    let key_terms = ring.key_terms(slot_scalars);
     let terms = ring
         .commitment_terms(base_scalars, blinding_base_scalar)
-        .chain(key_terms.map(|(key, sum)| (key, -sum)))
+        .chain(key_terms.into_iter().map(|(key, sum)| (key, -sum)))
         .chain(item_terms);
     if !bool::from(linear_combination::<S>(terms).is_identity()) {
         return Err(Error::VerificationFailure);
@@ -899,7 +918,8 @@ mod tests {
 
     /// A proof with two rows for a ring of 4 keys, which has one digit: the
     /// row of the index 0, and the free row `(c/2, c/2, 0, 0)`, for `Yb =
-    /// (Y_0 + Y_3) / 2 + b * B`. Each equation of `verify` holds for it.
+    /// (Y_0 + P) / 2 + b * B` with the padding `P`. Each equation of `verify`
+    /// holds for it.
     fn extra_row_forgery(
         ring: &Ring<TestSuite>,
         blinding: &SecretScalar<TestSuite>,
@@ -938,7 +958,7 @@ mod tests {
 
     /// A member must prove its key at each index of each ring: a ring of one
     /// key, rings that fill each slot (4 and 16 keys), and rings with free
-    /// slots, which hold the last key.
+    /// slots, which hold the padding.
     #[test]
     fn honest_proofs_verify() {
         for len in 1..=17 {
@@ -1227,16 +1247,16 @@ mod tests {
 
     /// The bases bind only the rows of the ring. A proof with one more row
     /// has a free row, and the row `(c/2, c/2, 0, 0)` blends the first key
-    /// with the last key, which the slots of the new digit hold. Each
-    /// equation holds for it, so the verifier must compare the number of
-    /// digits of the proof with the ring.
+    /// with the padding, which the slots of the new digit hold. Each equation
+    /// holds for it, so the verifier must compare the number of digits of the
+    /// proof with the ring.
     #[test]
     fn extra_row_fails() {
         let ring = ring(4);
         let blinding = blinding(77);
         let half = ToyGroup::from(2).invert().unwrap();
         let key_commitment = Element::new(
-            (ring.keys[0] + ring.keys[3]) * half + blinding.mul_element(ring.blinding_base),
+            (ring.keys[0] + TestSuite::padding()) * half + blinding.mul_element(ring.blinding_base),
         );
         let proof = extra_row_forgery(&ring, &blinding, key_commitment);
         let c = proof.challenge(&ring, &key_commitment);

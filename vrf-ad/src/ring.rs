@@ -12,8 +12,10 @@ use core::fmt::{self, Debug};
 ///
 /// An implementation must be a zero-knowledge argument of knowledge of an
 /// index `k` and of `b` with `Yb = Y_k + b * B`, with a challenge that binds
-/// the ring and `Yb`. [`Self::decode`] must accept at most one encoding for
-/// each proof, and no method may panic on decoded data.
+/// the ring and `Yb`. It can fill the ring with [`Suite::padding`] after the
+/// keys: nobody knows its secret scalar, so no Pedersen VRF proof is for a
+/// `Yb` that opens to it. [`Self::decode`] must accept at most one encoding
+/// for each proof, and no method may panic on decoded data.
 ///
 /// The crate implements [`oom::Proof`](crate::oom::Proof), a
 /// one-out-of-many proof for each suite, with no setup and a verifier that
