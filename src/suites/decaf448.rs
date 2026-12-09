@@ -2,8 +2,7 @@
 //! ([RFC 9496](https://www.rfc-editor.org/rfc/rfc9496)), with the pre-release
 //! `ed448-goldilocks` 0.14.0-pre.15 as the backend.
 
-use crate::Suite;
-use crate::common::Tag;
+use crate::{HASH_TO_GROUP_TAG, Suite};
 use ed448_goldilocks::hash2curve::GroupDigest;
 use ed448_goldilocks::{Decaf448, DecafPoint};
 use group::GroupEncoding;
@@ -23,7 +22,7 @@ impl Suite for Decaf448Shake256 {
     type Xof = Shake256;
 
     fn hash_to_group(data: &[u8]) -> DecafPoint {
-        let dst = [Self::SUITE_ID, &[Tag::HashToCurve as u8]];
+        let dst = [Self::SUITE_ID, &[HASH_TO_GROUP_TAG]];
         Decaf448::hash_from_bytes(&[data], &dst).expect("the DST is not empty")
     }
 

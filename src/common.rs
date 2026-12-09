@@ -41,8 +41,8 @@ pub(crate) enum Tag {
     /// Weights of a batch verification, after the scheme tag
     /// ([`verify_batch`](crate::pedersen::verify_batch)).
     BatchVerify = 0x50,
-    /// Hash to the group: the DST is `SUITE_ID || 0x60`.
-    #[allow(dead_code, reason = "only the suites use it, and each has a feature")]
+    /// Hash to the group: the DST is `SUITE_ID || 0x60`
+    /// ([`HASH_TO_GROUP_TAG`](crate::HASH_TO_GROUP_TAG)).
     HashToCurve = 0x60,
 }
 

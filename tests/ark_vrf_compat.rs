@@ -38,7 +38,7 @@
 //! Tested for the SNARK membership proof (`snark` feature), for v1 and v2:
 //!
 //! - `SnarkSuite::accumulator_base`, `SnarkSuite::padding` and
-//!   `PublicKey::padding` against `ACCUMULATOR_BASE`, `PADDING` and
+//!   `snark::padding_key` against `ACCUMULATOR_BASE`, `PADDING` and
 //!   `PublicKey::padding`.
 //! - `Setup::from_seed_insecure`: the SRS and the ring capacity, for two
 //!   domains.
@@ -671,7 +671,7 @@ mod snark {
         );
         assert_eq!(S::padding().to_bytes().as_ref(), ark_bytes(&A::PADDING));
         assert_eq!(
-            PublicKey::<S>::padding().to_bytes().as_ref(),
+            snark::padding_key::<S>().to_bytes().as_ref(),
             ark_bytes(&ark_vrf::PublicKey::<A>::padding())
         );
     }
@@ -774,9 +774,8 @@ mod snark {
             .collect();
         for (count, ad) in [(0, vec![]), (1, pattern(200)), (3, vec![])] {
             let context = format!("{count} pairs, ad length {}", ad.len());
-            let our_proof = our_secrets[3]
-                .prove_ring(&our_ios[..count], &ad, &our_prover)
-                .unwrap();
+            let our_proof =
+                RingProof::prove(&our_ios[..count], &ad, &our_secrets[3], &our_prover).unwrap();
             let their_proof = their_secrets[3].prove_ring(&their_ios[..count], &ad, &their_prover);
             assert_eq!(
                 encode_ring_proof(&our_proof),
@@ -808,9 +807,8 @@ mod snark {
 
             let our_io = our_secrets[index].io_pair(Input::new(&[first]).unwrap());
             let their_io = their_secrets[index].io_pair(ark_vrf::Input::new(&[first]).unwrap());
-            let our_proof = our_secrets[index]
-                .prove_ring(our_io, &ad, &our_prover)
-                .unwrap();
+            let our_proof =
+                RingProof::prove(our_io, &ad, &our_secrets[index], &our_prover).unwrap();
             let their_proof = their_secrets[index].prove_ring(their_io, &ad, &their_prover);
             our_proofs.push((
                 their_io,
@@ -929,7 +927,7 @@ mod snark {
         );
 
         let prover = context.prover(prover_key, &keys).unwrap();
-        let proof = secret.prove_ring(io, hex(vector["ad"]), &prover).unwrap();
+        let proof = RingProof::prove(io, hex(vector["ad"]), &secret, &prover).unwrap();
         let expected: Vec<u8> = [
             "proof_pk_com",
             "proof_r",

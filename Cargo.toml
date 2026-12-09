@@ -28,6 +28,7 @@ zeroize = { version = "1.8", default-features = false }
 ark-vrf = { version = "0.7", default-features = false, features = ["bandersnatch", "ring", "std"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ff = { version = "0.14", default-features = false, features = ["derive"] }
+sha2 = { version = "0.11", default-features = false }
 shake = { version = "0.1", default-features = false }
 
 [features]

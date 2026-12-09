@@ -20,8 +20,7 @@ extern crate alloc;
 mod arkworks;
 mod common;
 mod element;
-#[cfg(feature = "bandersnatch")]
-mod hash_to_curve;
+pub mod hash_to_curve;
 mod io;
 mod msm;
 pub mod pedersen;
@@ -31,8 +30,7 @@ pub mod ring;
 mod secret;
 pub mod suites;
 pub mod tiny;
-#[cfg(feature = "bandersnatch")]
-mod xof;
+pub mod xof;
 
 #[cfg(test)]
 mod testing;
@@ -49,6 +47,10 @@ use zeroize::Zeroize;
 
 /// Scalar of a suite.
 pub type Scalar<S> = <<S as Suite>::Group as Group>::Scalar;
+
+/// Last byte of the domain separation tag (DST) of [`Suite::hash_to_group`]
+/// in the suites of this project: the DST is `SUITE_ID || HASH_TO_GROUP_TAG`.
+pub const HASH_TO_GROUP_TAG: u8 = common::Tag::HashToCurve as u8;
 
 /// Error of the crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

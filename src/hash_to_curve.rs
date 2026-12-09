@@ -25,7 +25,7 @@ pub trait Elligator2: PrimeGroup {
 /// Elligator2 hash-to-curve with `expand_message_xmd` of RFC 9380 and the
 /// hash `H`: the sum of [`Elligator2::map`] on two field elements.
 ///
-/// The DST is `SUITE_ID || 0x60`.
+/// The DST is `SUITE_ID || 0x60` ([`HASH_TO_GROUP_TAG`](crate::HASH_TO_GROUP_TAG)).
 pub fn ell2_xmd<S, H>(data: &[u8]) -> S::Group
 where
     S: Suite<Group: Elligator2>,
