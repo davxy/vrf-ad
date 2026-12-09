@@ -17,7 +17,7 @@ pub(crate) enum Tag {
     /// Statement of a Pedersen VRF proof, after `SUITE_ID` ([`statement`]).
     PedersenVrf = 0x02,
     /// Statement of a ring membership proof, after `SUITE_ID`
-    /// ([`Ring`](crate::ring::Ring)).
+    /// ([`Ring`](crate::ring::oom::Ring)).
     #[cfg(feature = "alloc")]
     RingProof = 0x03,
     /// Expansion of the secret scalar into 64 bytes, after the input of [`nonce`].

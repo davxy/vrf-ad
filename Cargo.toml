@@ -5,22 +5,27 @@ edition = "2024"
 autobenches = false
 
 [dependencies]
+ark-bls12-381 = { version = "0.6", default-features = false, features = ["curve"], optional = true }
 ark-ec = { version = "0.6", default-features = false, optional = true }
 ark-ed-on-bls12-381-bandersnatch = { version = "0.6", default-features = false, optional = true }
 ark-ff = { version = "0.6", default-features = false, optional = true }
 ark-serialize = { version = "0.6", default-features = false, optional = true }
+ark-std = { version = "0.6", default-features = false, optional = true }
 digest = { version = "0.11", default-features = false }
 # Pre-release, so the version is exact: a later pre-release can change the API.
 ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, optional = true }
+getrandom_or_panic = { version = "0.0.3", default-features = false, optional = true }
 group ={ version = "0.14", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 sha2 = { version = "0.11", default-features = false, optional = true }
 shake = { version = "0.1", default-features = false, optional = true }
 subtle = { version = "2.2", default-features = false }
+w3f-ring-proof = { version = "0.0.11", default-features = false, optional = true }
 zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
-ark-vrf = { version = "0.7", default-features = false, features = ["bandersnatch"] }
+# `std` gives the SNARK provers of the tests their random source.
+ark-vrf = { version = "0.7", default-features = false, features = ["bandersnatch", "ring", "std"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ff = { version = "0.14", default-features = false, features = ["derive"] }
 shake = { version = "0.1", default-features = false }
@@ -35,6 +40,8 @@ bandersnatch = [
     "dep:sha2",
 ]
 decaf448 = ["dep:ed448-goldilocks", "dep:shake"]
+getrandom = ["snark", "dep:getrandom_or_panic", "getrandom_or_panic/getrandom"]
+snark = ["alloc", "bandersnatch", "dep:ark-bls12-381", "dep:ark-std", "dep:w3f-ring-proof"]
 
 [[bench]]
 name = "common"

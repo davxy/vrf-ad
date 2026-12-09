@@ -5,7 +5,9 @@
 //! arkworks as the backend. It needs `alloc`. The `decaf448` feature adds the
 //! `suites::decaf448` module, with `ed448-goldilocks` as the backend. The
 //! `alloc` feature adds the [`ring`] module and makes the proofs with many
-//! I/O pairs faster. No feature is on by default.
+//! I/O pairs faster. The `snark` feature adds the `ring::snark` module, for
+//! the Bandersnatch suites, and the `getrandom` feature gives its prover the
+//! system random source. No feature is on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -56,6 +58,8 @@ pub enum Error {
     InvalidData,
     /// Proof verification failed.
     VerificationFailure,
+    /// The ring has more keys than the capacity of the setup.
+    RingCapacityExceeded,
 }
 
 impl fmt::Display for Error {
@@ -63,6 +67,7 @@ impl fmt::Display for Error {
         match self {
             Error::InvalidData => f.write_str("invalid data"),
             Error::VerificationFailure => f.write_str("proof verification failed"),
+            Error::RingCapacityExceeded => f.write_str("ring capacity exceeded"),
         }
     }
 }

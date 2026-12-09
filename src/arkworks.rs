@@ -332,6 +332,25 @@ impl<C: ArkCurve> GroupEncoding for ArkPoint<C> {
 
 impl<C: ArkCurve> PrimeGroup for ArkPoint<C> {}
 
+#[cfg(feature = "snark")]
+impl<C, P> crate::ring::snark::backend::TwistedEdwards for ArkPoint<C>
+where
+    C: ArkCurve<Group = Projective<P>>,
+    P: ark_ec::twisted_edwards::TECurveConfig<
+            BaseField: ark_ff::PrimeField + w3f_ring_proof::CondSelect,
+        > + Clone,
+{
+    type Curve = P;
+
+    fn to_affine(&self) -> ark_ec::twisted_edwards::Affine<P> {
+        self.0.into_affine()
+    }
+
+    fn to_ark_scalar(scalar: &ArkScalar<C>) -> P::ScalarField {
+        scalar.0
+    }
+}
+
 impl<C, P> Elligator2 for ArkPoint<C>
 where
     C: ArkCurve<Group = Projective<P>>,

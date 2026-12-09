@@ -4,8 +4,11 @@ mod bench_utils;
 use bench_utils::bench_id;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
-use vrf_ad::ring::{BatchItem, Proof, Ring, verify_batch};
+use vrf_ad::ring::oom::{self, Ring};
+use vrf_ad::ring::{BatchItem, Proof, verify_batch};
 use vrf_ad::{Input, IoPair, PublicKey, SecretKey, Suite};
+
+type RingProof<S> = Proof<S, oom::Proof<S>>;
 
 const RING_SIZES: [usize; 5] = [16, 64, 256, 1024, 4096];
 const BATCH_RING_SIZE: usize = 1024;
@@ -36,7 +39,7 @@ fn bench_ring_prove<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
         let sk = secret_key::<S>(size / 2);
         let io = sk.io_pair(Input::<S>::new(b"bench input data").unwrap());
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| Proof::prove(black_box(io), b"ad", &sk, &ring).unwrap());
+            b.iter(|| RingProof::prove(black_box(io), b"ad", &sk, &ring).unwrap());
         });
     }
     group.finish();
@@ -49,7 +52,7 @@ fn bench_ring_verify<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
         let ring = Ring::new(&keys[..size]).unwrap();
         let sk = secret_key::<S>(size / 2);
         let io = sk.io_pair(Input::<S>::new(b"bench input data").unwrap());
-        let proof = Proof::prove(io, b"ad", &sk, &ring).unwrap();
+        let proof = RingProof::prove(io, b"ad", &sk, &ring).unwrap();
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
             b.iter(|| {
                 black_box(&proof)
@@ -63,21 +66,22 @@ fn bench_ring_verify<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
 
 fn bench_ring_batch<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
     let ring = Ring::new(&keys[..BATCH_RING_SIZE]).unwrap();
-    let proofs: Vec<(IoPair<S>, Vec<u8>, Proof<S>)> = (0..BATCH_SIZES[BATCH_SIZES.len() - 1])
+    let proofs: Vec<(IoPair<S>, Vec<u8>, RingProof<S>)> = (0..BATCH_SIZES[BATCH_SIZES.len() - 1])
         .map(|index| {
             let sk = secret_key::<S>(index);
             let io = sk.io_pair(Input::<S>::new(format!("input-{index}").as_bytes()).unwrap());
             let ad = format!("ad-{index}").into_bytes();
-            let proof = Proof::prove(io, &ad, &sk, &ring).unwrap();
+            let proof = RingProof::prove(io, &ad, &sk, &ring).unwrap();
             (io, ad, proof)
         })
         .collect();
-    let prepare = |proofs: &[(IoPair<S>, Vec<u8>, Proof<S>)]| -> Vec<BatchItem<S>> {
-        proofs
-            .iter()
-            .map(|(io, ad, proof)| BatchItem::new(*io, ad, proof))
-            .collect()
-    };
+    let prepare =
+        |proofs: &[(IoPair<S>, Vec<u8>, RingProof<S>)]| -> Vec<BatchItem<'_, S, oom::Proof<S>>> {
+            proofs
+                .iter()
+                .map(|(io, ad, proof)| BatchItem::new(*io, ad, proof, &ring))
+                .collect()
+        };
 
     let mut group = c.benchmark_group(bench_id::<S>("ring_batch_prepare"));
     group.sample_size(10);
@@ -93,7 +97,7 @@ fn bench_ring_batch<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
     for size in BATCH_SIZES {
         let items = prepare(&proofs[..size]);
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| verify_batch(&ring, black_box(&items)).unwrap());
+            b.iter(|| verify_batch(black_box(&items)).unwrap());
         });
     }
     group.finish();

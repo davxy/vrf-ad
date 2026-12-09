@@ -73,6 +73,35 @@ impl Suite for BandersnatchSha512Ell2 {
     }
 }
 
+#[cfg(feature = "snark")]
+impl crate::ring::snark::SnarkSuite for BandersnatchSha512Ell2 {
+    type Pairing = ark_bls12_381::Bls12_381;
+
+    fn accumulator_base() -> BandersnatchPoint {
+        const ACCUMULATOR_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "14056632001415368875257708737821299882600475929746323097150942355715730684350"
+            ),
+            MontFp!(
+                "10322661992765989500407719465917595459409463902187386706652408883505670839210"
+            ),
+        );
+        BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
+    }
+
+    fn padding() -> BandersnatchPoint {
+        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "26913883415342152801331916189968962157924271221160514298872262294143390094043"
+            ),
+            MontFp!(
+                "30874728313203001508631936119690348239461579770372782660098261717479009115354"
+            ),
+        );
+        BandersnatchPoint::from_subgroup_point(PADDING)
+    }
+}
+
 /// Suite `Bandersnatch-SHA512-ELL2-v2`.
 ///
 /// - XOF: SHA-512 in counter mode.
@@ -108,6 +137,33 @@ impl Suite for BandersnatchSha512Ell2V2 {
     }
 }
 
+#[cfg(feature = "snark")]
+impl crate::ring::snark::SnarkSuite for BandersnatchSha512Ell2V2 {
+    type Pairing = ark_bls12_381::Bls12_381;
+
+    fn accumulator_base() -> BandersnatchPoint {
+        const ACCUMULATOR_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "13464469348211009478996801625416047694368983200892816868679829969586642297960"
+            ),
+            MontFp!("3798694867683671293969902550342975803355534254442652542336263418633380224327"),
+        );
+        BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
+    }
+
+    fn padding() -> BandersnatchPoint {
+        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "18789570585008552774270602428553056801045807996334418548416712705681035018569"
+            ),
+            MontFp!(
+                "14678106766635305884560840136502131745233404248640991555472450068125753994317"
+            ),
+        );
+        BandersnatchPoint::from_subgroup_point(PADDING)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,9 +178,30 @@ mod tests {
         crate::ring::tests::proof_round_trip::<BandersnatchSha512Ell2>(20 * 32);
     }
 
+    #[cfg(feature = "snark")]
+    mod snark {
+        use super::*;
+
+        crate::ring::snark::tests::snark_tests!(BandersnatchSha512Ell2);
+
+        #[test]
+        #[should_panic(expected = "the PIOP domain size fits in a usize")]
+        fn huge_ring_size_panics() {
+            crate::ring::snark::tests::huge_ring_size_panics::<BandersnatchSha512Ell2>();
+        }
+    }
+
     mod v2 {
         use super::*;
 
         crate::tests::suite_tests!(BandersnatchSha512Ell2V2);
+
+        #[cfg(feature = "snark")]
+        crate::ring::snark::tests::snark_tests!(
+            BandersnatchSha512Ell2V2:
+            accumulator_base_and_padding_are_the_hashes,
+            no_element_gives_an_exceptional_sum,
+            proofs_verify_and_bind_the_statement,
+        );
     }
 }

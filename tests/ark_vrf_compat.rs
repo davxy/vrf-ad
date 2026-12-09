@@ -35,6 +35,22 @@
 //!   that is the identity and rejects it in `verify`. This crate rejects it
 //!   in the decoder.
 //!
+//! Tested for the SNARK membership proof (`snark` feature), for v1 and v2:
+//!
+//! - `SnarkSuite::accumulator_base`, `SnarkSuite::padding` and
+//!   `PublicKey::padding` against `ACCUMULATOR_BASE`, `PADDING` and
+//!   `PublicKey::padding`.
+//! - `Setup::from_seed_insecure`: the SRS and the ring capacity, for two
+//!   domains.
+//! - `Setup::keys`: the prover key, the verifier key and the commitment of a
+//!   ring of one key and of a full ring.
+//! - The proof bytes of provers that do not blind, with zero, one and three
+//!   I/O pairs.
+//! - The verification of the proofs of the other library, alone and in a
+//!   batch of two rings.
+//! - The Ring VRF vectors of ark-vrf 0.7.0 in `data/vectors/`, with the
+//!   Zcash SRS of `data/srs/`.
+//!
 //! Not tested:
 //!
 //! - `SecretKey::from_rand`: ark-vrf takes an RNG of `rand_core` 0.6. A unit
@@ -46,8 +62,13 @@
 //! - The Pedersen VRF batch verifier. It gives only accept or reject, and its
 //!   weights stay in the verifier. The tests of the proof bytes and of the
 //!   cross verification cover its inputs.
-//! - Thin and Ring VRF, and the hedged nonce. This crate does not have them
-//!   yet.
+//! - `Setup::from_rand_insecure`: ark-vrf takes an RNG of `rand_core` 0.6. A
+//!   unit test checks that an RNG on the XOF stream of a seed gives the setup
+//!   of `Setup::from_seed_insecure`.
+//! - The decoders of the SNARK proof and of the setup types. This crate uses
+//!   the backend types of ark-vrf, and rejects trailing bytes after a proof.
+//! - The one-out-of-many membership proof: ark-vrf does not have it.
+//! - Thin VRF and the hedged nonce. This crate does not have them yet.
 
 #![cfg(feature = "bandersnatch")]
 
@@ -625,4 +646,358 @@ fn pedersen_proof_decoders_agree() {
         accepted.insert(ours.is_ok());
     }
     assert_eq!(accepted, BTreeSet::from([false, true]));
+}
+
+#[cfg(feature = "snark")]
+mod snark {
+    use super::*;
+    use ark_vrf::ring::{RingContext, RingSetup, RingSuite};
+    use std::collections::BTreeMap;
+    use vrf_ad::ring::snark::{self, Context, PcsParams, RingProof, Setup, SnarkSuite};
+    use vrf_ad::ring::{BatchItem, verify_batch};
+
+    const RING_SIZE: usize = 8;
+    const SEED: [u8; 32] = [0x42; 32];
+    const ZCASH_SRS: &[u8] =
+        include_bytes!("../data/srs/bls12-381-srs-2-11-uncompressed-zcash.bin");
+
+    /// The circuit starts its accumulator at the accumulator base and puts
+    /// the padding after the keys, so the two libraries give the same ring
+    /// commitments only with the same elements.
+    fn bases_agree<S: SnarkSuite, A: RingSuite>() {
+        assert_eq!(
+            S::accumulator_base().to_bytes().as_ref(),
+            ark_bytes(&A::ACCUMULATOR_BASE)
+        );
+        assert_eq!(S::padding().to_bytes().as_ref(), ark_bytes(&A::PADDING));
+        assert_eq!(
+            PublicKey::<S>::padding().to_bytes().as_ref(),
+            ark_bytes(&ark_vrf::PublicKey::<A>::padding())
+        );
+    }
+
+    /// The tests of the users make their setups from a seed. The same seed
+    /// must give the same SRS and the same domain in the two libraries.
+    fn setups_agree<S: SnarkSuite, A: RingSuite>() {
+        for min_ring_size in [RING_SIZE, 300] {
+            let ours = Setup::<S>::from_seed_insecure(min_ring_size, SEED);
+            let theirs = RingSetup::<A>::from_seed_insecure(min_ring_size, SEED);
+            assert_eq!(ark_bytes(ours.pcs_params()), ark_bytes(theirs.pcs_params()));
+            assert_eq!(
+                ours.context().max_ring_size(),
+                theirs.ring_context().max_ring_size()
+            );
+            assert_eq!(
+                snark::pcs_domain_size::<S>(min_ring_size),
+                ark_vrf::ring::pcs_domain_size::<A>(min_ring_size)
+            );
+        }
+    }
+
+    /// Ring of `RING_SIZE` keys from the seeds `[first; 32]..`, for each
+    /// library.
+    fn rings<S: Suite, A: ark_vrf::Suite>(
+        first: u8,
+    ) -> (Vec<SecretKey<S>>, Vec<ark_vrf::SecretKey<A>>) {
+        (first..first + RING_SIZE as u8)
+            .map(|seed| {
+                (
+                    SecretKey::from_seed([seed; 32]),
+                    ark_vrf::SecretKey::from_seed([seed; 32]),
+                )
+            })
+            .unzip()
+    }
+
+    fn public_keys<S: Suite, A: ark_vrf::Suite>(
+        ours: &[SecretKey<S>],
+        theirs: &[ark_vrf::SecretKey<A>],
+    ) -> (Vec<PublicKey<S>>, Vec<ark_vrf::PublicKey<A>>) {
+        (
+            ours.iter().map(SecretKey::public_key).collect(),
+            theirs.iter().map(ark_vrf::SecretKey::public_key).collect(),
+        )
+    }
+
+    /// A chain stores the commitment of a ring that one library makes, and
+    /// verifies with it the proofs of the other. The keys of the two must
+    /// have the same bytes, also for a ring with padding.
+    fn ring_keys_agree<S: SnarkSuite, A: RingSuite>() {
+        let ours = Setup::<S>::from_seed_insecure(RING_SIZE, SEED);
+        let theirs = RingSetup::<A>::from_seed_insecure(RING_SIZE, SEED);
+        let (our_secrets, their_secrets) = rings::<S, A>(1);
+        let (our_keys, their_keys) = public_keys(&our_secrets, &their_secrets);
+        for count in [1, RING_SIZE] {
+            let (our_prover_key, our_verifier_key) = ours.keys(&our_keys[..count]).unwrap();
+            let (their_prover_key, their_verifier_key) = theirs.keys(&their_keys[..count]).unwrap();
+            assert_eq!(ark_bytes(&our_prover_key), ark_bytes(&their_prover_key));
+            assert_eq!(ark_bytes(&our_verifier_key), ark_bytes(&their_verifier_key));
+            assert_eq!(
+                ark_bytes(&our_verifier_key.commitment()),
+                ark_bytes(&their_verifier_key.commitment())
+            );
+        }
+        assert_eq!(
+            ark_bytes(&ours.pcs_verifier_params()),
+            ark_bytes(&theirs.pcs_verifier_params())
+        );
+    }
+
+    fn encode_ring_proof<S: SnarkSuite>(proof: &RingProof<S>) -> Vec<u8> {
+        let mut bytes = vec![0; proof.encoded_len()];
+        proof.encode(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// With no blinding, a proof is a function of the statement and the
+    /// ring, so the two libraries must give the same bytes. The SNARK sees
+    /// only the key commitment, so a few pair counts are sufficient.
+    fn insecure_proofs_agree<S: SnarkSuite, A: RingSuite>() {
+        let ours = Setup::<S>::from_seed_insecure(RING_SIZE, SEED);
+        let theirs = RingSetup::<A>::from_seed_insecure(RING_SIZE, SEED);
+        let (our_secrets, their_secrets) = rings::<S, A>(1);
+        let (our_keys, their_keys) = public_keys(&our_secrets, &their_secrets);
+        let our_prover = Context::<S>::new_insecure(RING_SIZE)
+            .prover(ours.prover_key(&our_keys).unwrap(), &our_keys)
+            .unwrap();
+        let their_prover = RingContext::<A>::new_insecure(RING_SIZE)
+            .ring_prover(theirs.prover_key(&their_keys).unwrap(), 3);
+
+        let inputs: Vec<_> = (0..3).map(pattern).collect();
+        let our_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| our_secrets[3].io_pair(Input::new(data).unwrap()))
+            .collect();
+        let their_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| their_secrets[3].io_pair(ark_vrf::Input::new(data).unwrap()))
+            .collect();
+        for (count, ad) in [(0, vec![]), (1, pattern(200)), (3, vec![])] {
+            let context = format!("{count} pairs, ad length {}", ad.len());
+            let our_proof = our_secrets[3]
+                .prove_ring(&our_ios[..count], &ad, &our_prover)
+                .unwrap();
+            let their_proof = their_secrets[3].prove_ring(&their_ios[..count], &ad, &their_prover);
+            assert_eq!(
+                encode_ring_proof(&our_proof),
+                ark_bytes(&their_proof),
+                "{context}"
+            );
+        }
+    }
+
+    /// Each library must verify the proofs of the other, alone and in a
+    /// batch with the proofs of two rings of one setup.
+    fn proofs_cross_verify<S: SnarkSuite, A: RingSuite>() {
+        let ours = Setup::<S>::from_seed_insecure(RING_SIZE, SEED);
+        let theirs = RingSetup::<A>::from_seed_insecure(RING_SIZE, SEED);
+        let ad = pattern(10);
+        let mut our_verifiers = Vec::new();
+        let mut their_verifiers = Vec::new();
+        let mut our_proofs = Vec::new();
+        let mut their_proofs = Vec::new();
+        for (first, index) in [(1, 2), (20, 5)] {
+            let (our_secrets, their_secrets) = rings::<S, A>(first);
+            let (our_keys, their_keys) = public_keys(&our_secrets, &their_secrets);
+            let (our_prover_key, our_verifier_key) = ours.keys(&our_keys).unwrap();
+            let (their_prover_key, their_verifier_key) = theirs.keys(&their_keys).unwrap();
+            let our_prover = ours.context().prover(our_prover_key, &our_keys).unwrap();
+            let their_prover = theirs.ring_context().ring_prover(their_prover_key, index);
+            our_verifiers.push(ours.context().verifier(our_verifier_key));
+            their_verifiers.push(theirs.ring_context().ring_verifier(their_verifier_key));
+
+            let our_io = our_secrets[index].io_pair(Input::new(&[first]).unwrap());
+            let their_io = their_secrets[index].io_pair(ark_vrf::Input::new(&[first]).unwrap());
+            let our_proof = our_secrets[index]
+                .prove_ring(our_io, &ad, &our_prover)
+                .unwrap();
+            let their_proof = their_secrets[index].prove_ring(their_io, &ad, &their_prover);
+            our_proofs.push((
+                their_io,
+                ark_vrf::ring::Proof::<A>::deserialize_compressed(
+                    &encode_ring_proof(&our_proof)[..],
+                )
+                .unwrap(),
+            ));
+            their_proofs.push((
+                our_io,
+                RingProof::<S>::decode(&ark_bytes(&their_proof)).unwrap(),
+            ));
+        }
+
+        let mut their_batch = ark_vrf::ring::BatchVerifier::new(&their_verifiers[0]);
+        for ((io, proof), verifier) in our_proofs.iter().zip(&their_verifiers) {
+            assert!(proof.verify(*io, &ad, verifier).is_ok());
+            their_batch.push(*io, &ad, proof, verifier).unwrap();
+        }
+        assert!(their_batch.verify().is_ok());
+
+        let mut our_items = Vec::new();
+        for ((io, proof), verifier) in their_proofs.iter().zip(&our_verifiers) {
+            assert_eq!(proof.verify(*io, &ad, verifier), Ok(()));
+            our_items.push(BatchItem::new(*io, &ad, proof, verifier));
+        }
+        assert_eq!(verify_batch(&our_items), Ok(()));
+    }
+
+    /// The objects of a vector file: one key and one string value on each
+    /// line.
+    fn vectors(json: &str) -> Vec<BTreeMap<&str, &str>> {
+        let mut vectors = Vec::new();
+        let mut vector = BTreeMap::new();
+        for line in json.lines().map(str::trim) {
+            if let Some((key, value)) = line.split_once("\": \"") {
+                let value = value.trim_end_matches(',').trim_end_matches('"');
+                vector.insert(key.trim_start_matches('"'), value);
+            } else if line.starts_with('}') {
+                vectors.push(std::mem::take(&mut vector));
+            }
+        }
+        vectors
+    }
+
+    fn repr<R: Default + AsMut<[u8]>>(bytes: &[u8]) -> R {
+        let mut repr = R::default();
+        repr.as_mut().copy_from_slice(bytes);
+        repr
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|start| u8::from_str_radix(&text[start..start + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// The vectors fix the bytes of the Ring VRF of ark-vrf with the Zcash
+    /// SRS, the whole domain of the SRS and provers that do not blind. Each
+    /// vector runs in its own thread, because a prover of this domain is
+    /// slow in a debug build.
+    fn ring_vectors_agree<S: SnarkSuite>(json: &str) {
+        let pcs_params = PcsParams::<S>::deserialize_uncompressed_unchecked(ZCASH_SRS).unwrap();
+        let capacity =
+            snark::max_ring_size_from_pcs_domain_size::<S>(pcs_params.powers_in_g1.len()).unwrap();
+        assert_eq!(snark::piop_domain_size::<S>(capacity), 2048);
+        let setup = Setup::<S>::from_pcs_params(capacity, pcs_params).unwrap();
+        let context = Context::<S>::new_insecure(capacity);
+        let vectors = vectors(json);
+        assert_eq!(vectors.len(), 7);
+        std::thread::scope(|scope| {
+            for vector in &vectors {
+                let (setup, context) = (&setup, &context);
+                scope.spawn(move || ring_vector_agrees(vector, setup, context));
+            }
+        });
+    }
+
+    fn ring_vector_agrees<S: SnarkSuite>(
+        vector: &BTreeMap<&str, &str>,
+        setup: &Setup<S>,
+        context: &Context<S>,
+    ) {
+        let comment = vector["comment"];
+        let scalar = vrf_ad::Scalar::<S>::from_repr(repr(&hex(vector["sk"]))).unwrap();
+        let secret = SecretKey::<S>::from_scalar(scalar).unwrap();
+        assert_eq!(
+            secret.public_key().to_bytes().as_ref(),
+            hex(vector["pk"]),
+            "{comment}"
+        );
+
+        let io = secret.io_pair(Input::new(&hex(vector["alpha"])).unwrap());
+        assert_eq!(
+            io.input.into_element().to_bytes().as_ref(),
+            hex(vector["h"]),
+            "{comment}"
+        );
+        assert_eq!(
+            io.output.to_bytes().as_ref(),
+            hex(vector["gamma"]),
+            "{comment}"
+        );
+        assert_eq!(io.output.hash::<32>()[..], hex(vector["beta"]), "{comment}");
+
+        let keys: Vec<_> = hex(vector["ring_pks"])
+            .chunks(32)
+            .map(|bytes| PublicKey::<S>::from_bytes(&repr(bytes)).unwrap())
+            .collect();
+        let (prover_key, verifier_key) = setup.keys(&keys).unwrap();
+        assert_eq!(
+            ark_bytes(&verifier_key.commitment()),
+            hex(vector["ring_pks_com"]),
+            "{comment}"
+        );
+
+        let prover = context.prover(prover_key, &keys).unwrap();
+        let proof = secret.prove_ring(io, hex(vector["ad"]), &prover).unwrap();
+        let expected: Vec<u8> = [
+            "proof_pk_com",
+            "proof_r",
+            "proof_ok",
+            "proof_s",
+            "proof_sb",
+            "ring_proof",
+        ]
+        .into_iter()
+        .flat_map(|key| hex(vector[key]))
+        .collect();
+        assert_eq!(encode_ring_proof(&proof), expected, "{comment}");
+        let verifier = setup.context().verifier(verifier_key);
+        assert_eq!(
+            proof.verify(io, hex(vector["ad"]), &verifier),
+            Ok(()),
+            "{comment}"
+        );
+    }
+
+    macro_rules! snark_tests {
+        ($name:ident, $ours:ty, $theirs:ty, $vectors:literal) => {
+            mod $name {
+                use super::*;
+
+                #[test]
+                fn bases_agree() {
+                    super::bases_agree::<$ours, $theirs>();
+                }
+
+                #[test]
+                fn setups_agree() {
+                    super::setups_agree::<$ours, $theirs>();
+                }
+
+                #[test]
+                fn ring_keys_agree() {
+                    super::ring_keys_agree::<$ours, $theirs>();
+                }
+
+                #[test]
+                fn insecure_proofs_agree() {
+                    super::insecure_proofs_agree::<$ours, $theirs>();
+                }
+
+                #[test]
+                fn proofs_cross_verify() {
+                    super::proofs_cross_verify::<$ours, $theirs>();
+                }
+
+                #[test]
+                fn ring_vectors_agree() {
+                    super::ring_vectors_agree::<$ours>(include_str!($vectors));
+                }
+            }
+        };
+    }
+
+    snark_tests!(
+        bandersnatch_v1,
+        BandersnatchSha512Ell2,
+        ArkSuite,
+        "../data/vectors/bandersnatch_sha-512_ell2_ring.json"
+    );
+    snark_tests!(
+        bandersnatch_v2,
+        BandersnatchSha512Ell2V2,
+        ArkSuiteV2,
+        "../data/vectors/bandersnatch_v2_sha-512_ell2_ring.json"
+    );
 }
