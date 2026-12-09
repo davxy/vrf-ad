@@ -39,7 +39,7 @@ jobs:
         with:
           key: ${{ matrix.features }}
       - name: Clippy
-        run: cargo clippy --all-targets ${{ matrix.features }}
+        run: cargo clippy --workspace --all-targets ${{ matrix.features }}
 
   test:
     runs-on: ubuntu-latest
@@ -56,17 +56,19 @@ jobs:
         with:
           key: ${{ matrix.features }}
       - name: Test
-        run: cargo test ${{ matrix.features }}
+        run: cargo test --workspace ${{ matrix.features }}
 
   no-std:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        features:
-          - ""
-          # All features but `getrandom`, which needs the random source of an OS.
-          - "--features alloc,bandersnatch,decaf448,snark"
+        crate:
+          - "-p vrf-ad"
+          - "-p vrf-ad --features alloc"
+          - "-p vrf-ad-decaf448"
+          # Not `getrandom`, which needs the random source of an OS.
+          - "-p vrf-ad-bandersnatch --features snark"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -74,9 +76,9 @@ jobs:
           targets: x86_64-unknown-none
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.features }}
+          key: ${{ matrix.crate }}
       - name: Check without std
-        run: cargo check --target x86_64-unknown-none ${{ matrix.features }}
+        run: cargo check --target x86_64-unknown-none ${{ matrix.crate }}
 
   doc:
     runs-on: ubuntu-latest
@@ -87,4 +89,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Rustdoc
-        run: cargo doc --no-deps --all-features
+        run: cargo doc --workspace --no-deps --all-features

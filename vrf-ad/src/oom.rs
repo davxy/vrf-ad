@@ -3,10 +3,10 @@
 //! [BCC+15](https://eprint.iacr.org/2015/643) with digits in base 4. The
 //! verifier reads each key of the ring.
 
-use super::{BatchItem, MembershipProof};
 use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes, short_scalars};
 use crate::msm::linear_combination;
 use crate::pedersen::{decode_element, decode_scalar, element_len, scalar_len};
+use crate::ring::{BatchItem, MembershipProof};
 use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1753,10 +1753,9 @@ mod tests {
         mixed
     }
 
-    /// A batch can hold proofs of many rings, as the batches of ark-vrf can.
-    /// It must check each proof with the ring of its item, for rings with
-    /// one, two and three digits in any order. Two equal rings at two places
-    /// are two rings for the batch.
+    /// A batch can hold proofs of many rings. It must check each proof with
+    /// the ring of its item, for rings with one, two and three digits in any
+    /// order. Two equal rings at two places are two rings for the batch.
     #[test]
     fn batches_of_many_rings_verify() {
         let rings = [ring(3), ring(6), ring(17), ring(6)];

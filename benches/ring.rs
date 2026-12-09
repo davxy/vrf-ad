@@ -4,7 +4,7 @@ mod bench_utils;
 use bench_utils::bench_id;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
-use vrf_ad::ring::oom::{self, Ring};
+use vrf_ad::oom::{self, Ring};
 use vrf_ad::ring::{BatchItem, Proof, verify_batch};
 use vrf_ad::{Input, IoPair, PublicKey, SecretKey, Suite};
 

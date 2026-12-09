@@ -1,14 +1,29 @@
 //! Suites on the Bandersnatch curve
 //! ([ePrint 2021/1152](https://eprint.iacr.org/2021/1152)), with arkworks as
-//! the backend.
+//! the backend. It needs `alloc`.
+//!
+//! The `snark` feature adds the `snark` module, a membership proof for the
+//! Ring VRF with a KZG setup, and the `getrandom` feature gives its prover the
+//! system random source. No feature is on by default.
 
-use crate::Suite;
-use crate::arkworks::{ArkCurve, ArkPoint, ArkScalar};
-use crate::hash_to_curve;
-use crate::xof::DigestXof;
+#![no_std]
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+
+#[cfg(feature = "snark")]
+extern crate alloc;
+
+mod arkworks;
+#[cfg(feature = "snark")]
+pub mod snark;
+
 use ark_ed_on_bls12_381_bandersnatch::{EdwardsAffine, EdwardsProjective, Fr};
 use ark_ff::MontFp;
+use arkworks::{ArkCurve, ArkPoint, ArkScalar};
 use sha2::Sha512;
+use vrf_ad::Suite;
+use vrf_ad::hash_to_curve;
+use vrf_ad::xof::DigestXof;
 
 /// Bandersnatch curve: the parameter of the point and scalar types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -74,7 +89,7 @@ impl Suite for BandersnatchSha512Ell2 {
 }
 
 #[cfg(feature = "snark")]
-impl crate::ring::snark::SnarkSuite for BandersnatchSha512Ell2 {
+impl snark::SnarkSuite for BandersnatchSha512Ell2 {
     type Pairing = ark_bls12_381::Bls12_381;
 
     fn accumulator_base() -> BandersnatchPoint {
@@ -138,7 +153,7 @@ impl Suite for BandersnatchSha512Ell2V2 {
 }
 
 #[cfg(feature = "snark")]
-impl crate::ring::snark::SnarkSuite for BandersnatchSha512Ell2V2 {
+impl snark::SnarkSuite for BandersnatchSha512Ell2V2 {
     type Pairing = ark_bls12_381::Bls12_381;
 
     fn accumulator_base() -> BandersnatchPoint {
@@ -166,38 +181,51 @@ impl crate::ring::snark::SnarkSuite for BandersnatchSha512Ell2V2 {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::format;
+    use vrf_ad::SecretKey;
 
     crate::arkworks::tests::curve_tests!(Bandersnatch);
-    crate::tests::suite_tests!(BandersnatchSha512Ell2);
+    vrf_ad::suite_tests!(BandersnatchSha512Ell2);
 
     /// An element and a scalar have 32 bytes.
-    #[cfg(feature = "alloc")]
     #[test]
     fn ring_proof_round_trip() {
-        crate::ring::tests::proof_round_trip::<BandersnatchSha512Ell2>(20 * 32);
+        vrf_ad::test_utils::proof_round_trip::<BandersnatchSha512Ell2>(20 * 32);
+    }
+
+    /// One `{:?}` on a key in the log of an application must not disclose
+    /// the scalar. The output shows the public key, which is the scalar in the
+    /// toy group of the `vrf-ad` tests, so the test is in a suite crate.
+    #[test]
+    fn key_debug_redacts_scalar() {
+        let key = SecretKey::<BandersnatchSha512Ell2>::from_seed([1; 32]);
+        let output = format!("{key:?}");
+        assert!(!output.contains(&format!("{:?}", key.scalar().expose_secret())));
     }
 
     #[cfg(feature = "snark")]
     mod snark {
         use super::*;
 
-        crate::ring::snark::tests::snark_tests!(BandersnatchSha512Ell2);
+        crate::snark::tests::snark_tests!(BandersnatchSha512Ell2);
 
         #[test]
         #[should_panic(expected = "the PIOP domain size fits in a usize")]
         fn huge_ring_size_panics() {
-            crate::ring::snark::tests::huge_ring_size_panics::<BandersnatchSha512Ell2>();
+            crate::snark::tests::huge_ring_size_panics::<BandersnatchSha512Ell2>();
         }
     }
 
     mod v2 {
         use super::*;
 
-        crate::tests::suite_tests!(BandersnatchSha512Ell2V2);
+        vrf_ad::suite_tests!(BandersnatchSha512Ell2V2);
 
         #[cfg(feature = "snark")]
-        crate::ring::snark::tests::snark_tests!(
+        crate::snark::tests::snark_tests!(
             BandersnatchSha512Ell2V2:
             accumulator_base_and_padding_are_the_hashes,
             no_element_gives_an_exceptional_sum,

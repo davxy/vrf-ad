@@ -5,7 +5,6 @@
 //! accepts only the bytes that its result encodes to. The arkworks operations
 //! are not in constant time.
 
-use crate::hash_to_curve::Elligator2;
 use ark_ec::hashing::curve_maps::elligator2::{Elligator2Config, Elligator2Map};
 use ark_ec::hashing::map_to_curve_hasher::MapToCurve;
 use ark_ec::twisted_edwards::Projective;
@@ -20,6 +19,7 @@ use group::prime::PrimeGroup;
 use group::{Group, GroupEncoding};
 use rand_core::TryRng;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, CtOption};
+use vrf_ad::hash_to_curve::Elligator2;
 use zeroize::Zeroize;
 
 /// Scalar field of the curve `C`, as an arkworks type.
@@ -333,7 +333,7 @@ impl<C: ArkCurve> GroupEncoding for ArkPoint<C> {
 impl<C: ArkCurve> PrimeGroup for ArkPoint<C> {}
 
 #[cfg(feature = "snark")]
-impl<C, P> crate::ring::snark::backend::TwistedEdwards for ArkPoint<C>
+impl<C, P> crate::snark::backend::TwistedEdwards for ArkPoint<C>
 where
     C: ArkCurve<Group = Projective<P>>,
     P: ark_ec::twisted_edwards::TECurveConfig<

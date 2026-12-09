@@ -2,12 +2,15 @@
 //! ([RFC 9496](https://www.rfc-editor.org/rfc/rfc9496)), with the pre-release
 //! `ed448-goldilocks` 0.14.0-pre.15 as the backend.
 
-use crate::Suite;
-use crate::common::Tag;
+#![no_std]
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+
 use ed448_goldilocks::hash2curve::GroupDigest;
 use ed448_goldilocks::{Decaf448, DecafPoint};
 use group::GroupEncoding;
 use shake::Shake256;
+use vrf_ad::{HASH_TO_GROUP_TAG, Suite};
 
 /// Suite `Decaf448-SHAKE256-v1`.
 ///
@@ -23,7 +26,7 @@ impl Suite for Decaf448Shake256 {
     type Xof = Shake256;
 
     fn hash_to_group(data: &[u8]) -> DecafPoint {
-        let dst = [Self::SUITE_ID, &[Tag::HashToCurve as u8]];
+        let dst = [Self::SUITE_ID, &[HASH_TO_GROUP_TAG]];
         Decaf448::hash_from_bytes(&[data], &dst).expect("the DST is not empty")
     }
 
@@ -38,15 +41,15 @@ impl Suite for Decaf448Shake256 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tiny::Proof;
-    use crate::{Input, SecretKey};
     use digest::{ExtendableOutput, Update};
     use ed448_goldilocks::elliptic_curve::bigint::U448;
     use ed448_goldilocks::{DecafScalar, ORDER};
     use group::ff::PrimeField;
     use group::{Group, GroupEncoding};
+    use vrf_ad::tiny::Proof;
+    use vrf_ad::{Input, SecretKey};
 
-    crate::tests::suite_tests!(Decaf448Shake256);
+    vrf_ad::suite_tests!(Decaf448Shake256);
 
     /// Another implementation of the suite must get the same input from the
     /// same data: `expand_message_xof` of RFC 9380 with SHAKE256 to 112 bytes
@@ -114,9 +117,8 @@ mod tests {
     }
 
     /// An element and a scalar have 56 bytes.
-    #[cfg(feature = "alloc")]
     #[test]
     fn ring_proof_round_trip() {
-        crate::ring::tests::proof_round_trip::<Decaf448Shake256>(20 * 56);
+        vrf_ad::test_utils::proof_round_trip::<Decaf448Shake256>(20 * 56);
     }
 }

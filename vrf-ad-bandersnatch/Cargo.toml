@@ -1,0 +1,30 @@
+[package]
+name = "vrf-ad-bandersnatch"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ark-bls12-381 = { version = "0.6", default-features = false, features = ["curve"], optional = true }
+ark-ec = { version = "0.6", default-features = false }
+ark-ed-on-bls12-381-bandersnatch = { version = "0.6", default-features = false }
+ark-ff = { version = "0.6", default-features = false }
+ark-serialize = { version = "0.6", default-features = false }
+ark-std = { version = "0.6", default-features = false, optional = true }
+digest = { version = "0.11", default-features = false }
+getrandom_or_panic = { version = "0.0.3", default-features = false, optional = true }
+group ={ version = "0.14", default-features = false }
+rand_core = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+subtle = { version = "2.2", default-features = false }
+vrf-ad = { version = "0.1.0", path = "../vrf-ad", features = ["alloc"] }
+w3f-ring-proof = { version = "0.0.11", default-features = false, optional = true }
+zeroize = { version = "1.8", default-features = false }
+
+[dev-dependencies]
+# `std` gives the SNARK provers of the tests their random source.
+ark-vrf = { version = "0.7", default-features = false, features = ["bandersnatch", "ring", "std"] }
+vrf-ad = { version = "0.1.0", path = "../vrf-ad", features = ["test-utils"] }
+
+[features]
+getrandom = ["snark", "dep:getrandom_or_panic", "getrandom_or_panic/getrandom"]
+snark = ["dep:ark-bls12-381", "dep:ark-std", "dep:w3f-ring-proof"]

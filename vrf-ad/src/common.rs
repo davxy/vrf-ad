@@ -17,7 +17,7 @@ pub(crate) enum Tag {
     /// Statement of a Pedersen VRF proof, after `SUITE_ID` ([`statement`]).
     PedersenVrf = 0x02,
     /// Statement of a ring membership proof, after `SUITE_ID`
-    /// ([`Ring`](crate::ring::oom::Ring)).
+    /// ([`Ring`](crate::oom::Ring)).
     #[cfg(feature = "alloc")]
     RingProof = 0x03,
     /// Expansion of the secret scalar into 64 bytes, after the input of [`nonce`].
@@ -41,8 +41,8 @@ pub(crate) enum Tag {
     /// Weights of a batch verification, after the scheme tag
     /// ([`verify_batch`](crate::pedersen::verify_batch)).
     BatchVerify = 0x50,
-    /// Hash to the group: the DST is `SUITE_ID || 0x60`.
-    #[allow(dead_code, reason = "only the suites use it, and each has a feature")]
+    /// Hash to the group: the DST is `SUITE_ID || 0x60`
+    /// ([`HASH_TO_GROUP_TAG`](crate::HASH_TO_GROUP_TAG)).
     HashToCurve = 0x60,
 }
 

@@ -2,10 +2,6 @@
 //! Y + b * B` opens to a key `Y` of a ring. The scheme of the membership
 //! proof is a type parameter (see [`MembershipProof`]).
 
-pub mod oom;
-#[cfg(feature = "snark")]
-pub mod snark;
-
 use crate::{Element, Error, IoPair, PublicKey, SecretKey, SecretScalar, Suite, pedersen};
 use alloc::vec::Vec;
 use core::fmt::{self, Debug};
@@ -19,9 +15,10 @@ use core::fmt::{self, Debug};
 /// the ring and `Yb`. [`Self::decode`] must accept at most one encoding for
 /// each proof, and no method may panic on decoded data.
 ///
-/// The crate implements [`oom::Proof`], a one-out-of-many proof for each
-/// suite, with no setup and a verifier that reads each key of the ring. With
-/// the `snark` feature, it implements `snark::Proof`, the SNARK of
+/// The crate implements [`oom::Proof`](crate::oom::Proof), a
+/// one-out-of-many proof for each suite, with no setup and a verifier that
+/// reads each key of the ring. The crate `vrf-ad-bandersnatch` implements
+/// `snark::Proof` with its `snark` feature: the SNARK of
 /// [CSSV22](https://eprint.iacr.org/2022/1205), for a suite with a base field
 /// that is the scalar field of a pairing group, such as Bandersnatch and
 /// BLS12-381. It needs a KZG setup, and its verifier needs only a commitment
@@ -71,8 +68,8 @@ pub trait MembershipProof<S: Suite>: Clone {
 /// the ring. The encoding is `pedersen || membership`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof<S: Suite, M> {
-    pedersen: pedersen::Proof<S>,
-    membership: M,
+    pub(crate) pedersen: pedersen::Proof<S>,
+    pub(crate) membership: M,
 }
 
 impl<S: Suite, M: MembershipProof<S>> Proof<S, M> {
@@ -140,10 +137,10 @@ impl<S: Suite, M: MembershipProof<S>> Proof<S, M> {
 /// verifier of its ring, for [`verify_batch`].
 #[derive(Clone)]
 pub struct BatchItem<'a, S: Suite, M: MembershipProof<S>> {
-    pedersen: pedersen::BatchItem<S>,
-    key_commitment: Element<S>,
-    membership: M,
-    verifier: &'a M::Verifier,
+    pub(crate) pedersen: pedersen::BatchItem<S>,
+    pub(crate) key_commitment: Element<S>,
+    pub(crate) membership: M,
+    pub(crate) verifier: &'a M::Verifier,
 }
 
 impl<'a, S: Suite, M: MembershipProof<S>> BatchItem<'a, S, M> {
@@ -199,59 +196,4 @@ pub fn verify_batch<S: Suite, M: MembershipProof<S>>(
     let pedersen_items: Vec<_> = items.iter().map(|item| item.pedersen).collect();
     pedersen::verify_batch(&pedersen_items)?;
     M::verify_batch(items)
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::Input;
-    use alloc::vec;
-
-    type RingProof<S> = Proof<S, oom::Proof<S>>;
-
-    const AD: &[u8] = b"additional data";
-
-    /// The toy group is its own scalar field, and its hash to the group is
-    /// not the hash of a suite. A suite calls this test, so that the Ring VRF
-    /// proof and its batch run on its group, and the proof has the length
-    /// that its users expect. A ring of 5 keys has 2 digits: the Pedersen VRF
-    /// proof has 3 elements and 2 scalars, and the membership proof has 6
-    /// elements and 9 scalars.
-    #[allow(dead_code, reason = "only the suites call it, and each has a feature")]
-    pub(crate) fn proof_round_trip<S: Suite>(encoded_len: usize) {
-        let secrets: Vec<_> = (1..=5)
-            .map(|seed| SecretKey::<S>::from_seed([seed; 32]))
-            .collect();
-        let mut keys: Vec<_> = secrets.iter().map(SecretKey::public_key).collect();
-        let ring = oom::Ring::new(&keys).unwrap();
-        keys.swap(1, 2);
-        let other_ring = oom::Ring::new(&keys).unwrap();
-        let mut items = Vec::new();
-        let mut other_ring_items = Vec::new();
-        for secret in [&secrets[0], &secrets[4]] {
-            let ios = [secret.io_pair(Input::new(b"input").unwrap())];
-            let proof = RingProof::prove(ios, AD, secret, &ring).unwrap();
-            assert_eq!(proof.verify(ios, AD, &ring), Ok(()));
-            assert_eq!(
-                proof.verify(ios, b"other data", &ring),
-                Err(Error::VerificationFailure)
-            );
-            assert_eq!(
-                proof.verify(ios, AD, &other_ring),
-                Err(Error::VerificationFailure)
-            );
-
-            assert_eq!(proof.encoded_len(), encoded_len);
-            let mut bytes = vec![0; encoded_len];
-            proof.encode(&mut bytes).unwrap();
-            assert_eq!(RingProof::decode(&bytes).as_ref(), Ok(&proof));
-            items.push(BatchItem::new(ios, AD, &proof, &ring));
-            other_ring_items.push(BatchItem::new(ios, AD, &proof, &other_ring));
-        }
-        assert_eq!(verify_batch(&items), Ok(()));
-        assert_eq!(
-            verify_batch(&other_ring_items),
-            Err(Error::VerificationFailure)
-        );
-    }
 }

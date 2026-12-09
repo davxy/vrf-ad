@@ -9,7 +9,7 @@ pub fn bench_id<S: Suite>(operation: &str) -> String {
 /// Run a benchmark function for each suite.
 macro_rules! for_each_suite {
     ($c:expr, $fn:ident) => {
-        $fn::<vrf_ad::suites::bandersnatch::BandersnatchSha512Ell2>($c);
-        $fn::<vrf_ad::suites::decaf448::Decaf448Shake256>($c);
+        $fn::<vrf_ad_bandersnatch::BandersnatchSha512Ell2>($c);
+        $fn::<vrf_ad_decaf448::Decaf448Shake256>($c);
     };
 }
