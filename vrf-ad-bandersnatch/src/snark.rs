@@ -68,13 +68,6 @@ pub trait SnarkSuite: Suite<Group: TwistedEdwards> {
     fn accumulator_base() -> Self::Group {
         Self::hash_to_group(b"ring-accumulator")
     }
-
-    /// Element that fills the ring after its keys: the hash of
-    /// `b"ring-padding"`. Nobody may know its discrete logarithm to the
-    /// generator, so it can replace a key. A suite can return a literal.
-    fn padding() -> Self::Group {
-        Self::hash_to_group(b"ring-padding")
-    }
 }
 
 /// KZG parameters: the powers of tau of a setup.
@@ -524,11 +517,6 @@ impl<S: SnarkSuite> MembershipProof<S> for Proof<S> {
     }
 }
 
-/// [`SnarkSuite::padding`] as a key, for example in place of a removed key.
-pub fn padding_key<S: SnarkSuite>() -> PublicKey<S> {
-    PublicKey::from_element(Element::new(S::padding())).expect("the padding is not the identity")
-}
-
 /// XOF of the suite on `SUITE_ID || seed`.
 fn seed_xof<S: Suite>(seed: &[u8]) -> <S::Xof as ExtendableOutput>::Reader {
     S::Xof::default()
@@ -607,7 +595,7 @@ pub(crate) mod tests {
                 rand_setup_reads_the_rng,
                 ring_capacity_exceeded,
                 decode_rejects_aliases,
-                accumulator_base_and_padding_are_the_hashes,
+                accumulator_base_is_the_hash,
                 no_element_gives_an_exceptional_sum,
                 domain_sizes_agree,
             );
@@ -855,7 +843,7 @@ pub(crate) mod tests {
     pub(crate) fn ring_capacity_exceeded<S: SnarkSuite>() {
         let setup = setup::<S>();
         let capacity = setup.context().max_ring_size();
-        let keys = vec![padding_key::<S>(); capacity + 1];
+        let keys = vec![PublicKey::<S>::padding(); capacity + 1];
         assert_eq!(setup.keys(&keys).err(), Some(Error::RingCapacityExceeded));
         assert_eq!(
             setup.prover_key(&keys).err(),
@@ -905,12 +893,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A suite can return literals, and the literals must be the hashes.
-    /// The padding stands for a key in a ring.
-    pub(crate) fn accumulator_base_and_padding_are_the_hashes<S: SnarkSuite>() {
+    /// A suite can return a literal, and the literal must be the hash.
+    pub(crate) fn accumulator_base_is_the_hash<S: SnarkSuite>() {
         assert_eq!(S::accumulator_base(), S::hash_to_group(b"ring-accumulator"));
-        assert_eq!(S::padding(), S::hash_to_group(b"ring-padding"));
-        assert_eq!(padding_key::<S>().into_element().into_item(), S::padding());
     }
 
     /// The backend adds the key commitment to the accumulator base, and

@@ -2,7 +2,7 @@
 //! any release.
 
 use crate::common::{MAX_INTEGER_LEN, scalar_to_le_bytes};
-use crate::{Scalar, Suite};
+use crate::{PublicKey, Scalar, Suite};
 use core::fmt::Debug;
 use core::marker::PhantomData;
 use digest::{ExtendableOutput, Update};
@@ -26,6 +26,7 @@ macro_rules! suite_tests {
             scalar_bytes_follow_is_odd,
             generator_bytes_encode_the_generator,
             blinding_base_is_the_hash,
+            padding_is_the_hash,
         );
     };
     ($suite:ty: $($name:ident),* $(,)?) => {$(
@@ -117,6 +118,17 @@ pub fn generator_bytes_encode_the_generator<S: Suite>() {
 /// returns a literal must return this element.
 pub fn blinding_base_is_the_hash<S: Suite>() {
     assert_eq!(S::blinding_base(), S::hash_to_group(b"pedersen-blinding"));
+}
+
+/// The padding stands for a key in a ring, so nobody may know its discrete
+/// log, and another implementation must fill the ring with the same element.
+/// A suite that returns a literal must return this element.
+pub fn padding_is_the_hash<S: Suite>() {
+    assert_eq!(S::padding(), S::hash_to_group(b"ring-padding"));
+    assert_eq!(
+        PublicKey::<S>::padding().into_element().into_item(),
+        S::padding()
+    );
 }
 
 #[cfg(feature = "alloc")]

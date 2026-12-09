@@ -32,6 +32,11 @@ impl<S: Suite> PublicKey<S> {
     pub fn into_element(self) -> Element<S> {
         self.0
     }
+
+    /// [`Suite::padding`] as a key, for example in place of a removed key.
+    pub fn padding() -> Self {
+        Self::from_element(Element::new(S::padding())).expect("the padding is not the identity")
+    }
 }
 
 #[cfg(test)]

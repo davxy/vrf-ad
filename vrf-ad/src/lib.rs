@@ -122,6 +122,13 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
     fn blinding_base() -> Self::Group {
         Self::hash_to_group(b"pedersen-blinding")
     }
+
+    /// Element that fills a ring after its keys: the hash of
+    /// `b"ring-padding"`. Nobody may know its discrete logarithm to the
+    /// generator, so it can replace a key. A suite can return a literal.
+    fn padding() -> Self::Group {
+        Self::hash_to_group(b"ring-padding")
+    }
 }
 
 #[cfg(test)]

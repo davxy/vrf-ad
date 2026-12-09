@@ -86,6 +86,18 @@ impl Suite for BandersnatchSha512Ell2 {
         );
         BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
     }
+
+    fn padding() -> BandersnatchPoint {
+        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "26913883415342152801331916189968962157924271221160514298872262294143390094043"
+            ),
+            MontFp!(
+                "30874728313203001508631936119690348239461579770372782660098261717479009115354"
+            ),
+        );
+        BandersnatchPoint::from_subgroup_point(PADDING)
+    }
 }
 
 #[cfg(feature = "snark")]
@@ -102,18 +114,6 @@ impl snark::SnarkSuite for BandersnatchSha512Ell2 {
             ),
         );
         BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
-    }
-
-    fn padding() -> BandersnatchPoint {
-        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "26913883415342152801331916189968962157924271221160514298872262294143390094043"
-            ),
-            MontFp!(
-                "30874728313203001508631936119690348239461579770372782660098261717479009115354"
-            ),
-        );
-        BandersnatchPoint::from_subgroup_point(PADDING)
     }
 }
 
@@ -150,6 +150,18 @@ impl Suite for BandersnatchSha512Ell2V2 {
         );
         BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
     }
+
+    fn padding() -> BandersnatchPoint {
+        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
+            MontFp!(
+                "18789570585008552774270602428553056801045807996334418548416712705681035018569"
+            ),
+            MontFp!(
+                "14678106766635305884560840136502131745233404248640991555472450068125753994317"
+            ),
+        );
+        BandersnatchPoint::from_subgroup_point(PADDING)
+    }
 }
 
 #[cfg(feature = "snark")]
@@ -164,18 +176,6 @@ impl snark::SnarkSuite for BandersnatchSha512Ell2V2 {
             MontFp!("3798694867683671293969902550342975803355534254442652542336263418633380224327"),
         );
         BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
-    }
-
-    fn padding() -> BandersnatchPoint {
-        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "18789570585008552774270602428553056801045807996334418548416712705681035018569"
-            ),
-            MontFp!(
-                "14678106766635305884560840136502131745233404248640991555472450068125753994317"
-            ),
-        );
-        BandersnatchPoint::from_subgroup_point(PADDING)
     }
 }
 
@@ -227,7 +227,7 @@ mod tests {
         #[cfg(feature = "snark")]
         crate::snark::tests::snark_tests!(
             BandersnatchSha512Ell2V2:
-            accumulator_base_and_padding_are_the_hashes,
+            accumulator_base_is_the_hash,
             no_element_gives_an_exceptional_sum,
             proofs_verify_and_bind_the_statement,
         );

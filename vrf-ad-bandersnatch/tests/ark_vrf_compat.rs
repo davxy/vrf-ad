@@ -37,8 +37,8 @@
 //!
 //! Tested for the SNARK membership proof (`snark` feature), for v1 and v2:
 //!
-//! - `SnarkSuite::accumulator_base`, `SnarkSuite::padding` and
-//!   `snark::padding_key` against `ACCUMULATOR_BASE`, `PADDING` and
+//! - `SnarkSuite::accumulator_base`, `Suite::padding` and
+//!   `PublicKey::padding` against `ACCUMULATOR_BASE`, `PADDING` and
 //!   `PublicKey::padding`.
 //! - `Setup::from_seed_insecure`: the SRS and the ring capacity, for two
 //!   domains.
@@ -669,7 +669,7 @@ mod snark {
         );
         assert_eq!(S::padding().to_bytes().as_ref(), ark_bytes(&A::PADDING));
         assert_eq!(
-            snark::padding_key::<S>().to_bytes().as_ref(),
+            PublicKey::<S>::padding().to_bytes().as_ref(),
             ark_bytes(&ark_vrf::PublicKey::<A>::padding())
         );
     }

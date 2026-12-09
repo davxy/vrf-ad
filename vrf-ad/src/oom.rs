@@ -733,7 +733,8 @@ mod tests {
 
     /// The prover of the paper for any matrix `d`: the polynomial of a slot
     /// is a product of `m` factors `d * c + a`, and `X_j = t_j * B + sum_k
-    /// p_{k,j} * (Yb - Y_k)`, with one product for each slot.
+    /// p_{k,j} * (Yb - Y_k)`, with one product for each slot and the padding
+    /// as `Y_k` for each slot `k >= n`.
     fn reference_proof(
         ring: &Ring<TestSuite>,
         selectors: &[Row<TestSuite>],
@@ -768,7 +769,8 @@ mod tests {
                 }
                 polynomial = product;
             }
-            let slot_key = ring.keys[slot.min(ring.keys.len() - 1)];
+            let slot_key = ring.keys.get(slot).copied();
+            let slot_key = slot_key.unwrap_or_else(TestSuite::padding);
             for (coefficient, term) in coefficients.iter_mut().zip(&polynomial) {
                 *coefficient += (key_commitment.into_item() - slot_key) * term;
             }
@@ -956,8 +958,8 @@ mod tests {
 
     /// `prove` shares the work between the slots, and it leaves `Yb` out of
     /// `X_j`, because the coefficients `p_{k,j}` of all slots sum to zero. For
-    /// each index the result must be the proof of the paper, also when the
-    /// last key has more than one slot.
+    /// each index the result must be the proof of the paper, also for a ring
+    /// with free slots.
     #[test]
     fn prove_follows_the_reference() {
         for (len, index) in [(1, 0), (4, 3), (6, 2), (6, 5), (17, 9), (17, 16)] {
@@ -1154,14 +1156,14 @@ mod tests {
         );
     }
 
-    /// A free slot holds the last key, so the rings `[.., Y]` and `[.., Y, Y]`
+    /// A free slot holds the padding `P`, so the rings `[..]` and `[.., P]`
     /// give the same key equation. Only the transcript separates them, and a
     /// proof is for one ring.
     #[test]
-    fn ring_with_repeated_last_key_is_another_ring() {
+    fn ring_with_padding_key_is_another_ring() {
         let mut keys = keys(5);
         let ring = Ring::new(&keys).unwrap();
-        keys.push(keys[4]);
+        keys.push(PublicKey::padding());
         let longer = Ring::new(&keys).unwrap();
 
         let blinding = blinding(77);
@@ -1173,6 +1175,29 @@ mod tests {
             proof.verify(&longer, key_commitment),
             Err(Error::VerificationFailure)
         );
+    }
+
+    /// Each free slot `k >= n` holds the padding and not the last key: a
+    /// proof for a free slot opens `Yb` to the padding. The membership proof
+    /// shows no secret key, so only the Pedersen VRF proof rejects such a
+    /// `Yb`: it needs the discrete log of the padding.
+    #[test]
+    fn free_slots_hold_the_padding() {
+        let ring = ring(6);
+        let blinding = blinding(77);
+        let last_key = commitment_of(&ring, 5, &blinding);
+        let padding = TestSuite::padding() + blinding.mul_element(ring.blinding_base);
+        let padding = Element::new(padding);
+        for slot in [6, 15] {
+            let proof = Membership::prove_for(&ring, slot, &blinding, last_key);
+            assert_eq!(
+                proof.verify(&ring, last_key),
+                Err(Error::VerificationFailure),
+                "slot {slot}"
+            );
+            let proof = Membership::prove_for(&ring, slot, &blinding, padding);
+            assert_eq!(proof.verify(&ring, padding), Ok(()), "slot {slot}");
+        }
     }
 
     /// Two members must not prove `Yb = (Y_0 + Y_1) / 2 + b * B`, which opens
@@ -1895,6 +1920,25 @@ mod tests {
                     "forgery {forgery}, position {position}"
                 );
             }
+        }
+    }
+
+    /// The batch must fill the free slots with the padding, as `verify` does:
+    /// the owner of the last key must not prove for a free slot.
+    #[test]
+    fn last_key_in_a_free_slot_fails_the_batch() {
+        let ring = ring(6);
+        let forged = item_with(&ring, &secret(5), |blinding, key_commitment| {
+            Membership::prove_for(&ring, 6, blinding, key_commitment)
+        });
+        for position in [0, 1, 2] {
+            let mut items = honest_items(&ring, 3);
+            items[position] = forged.clone();
+            assert_eq!(
+                verify_batch(&items),
+                Err(Error::VerificationFailure),
+                "position {position}"
+            );
         }
     }
 
