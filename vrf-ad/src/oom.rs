@@ -3,10 +3,10 @@
 //! [BCC+15](https://eprint.iacr.org/2015/643) with digits in base 4. The
 //! verifier reads each key of the ring.
 
-use super::{BatchItem, MembershipProof};
 use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes, short_scalars};
 use crate::msm::linear_combination;
 use crate::pedersen::{decode_element, decode_scalar, element_len, scalar_len};
+use crate::ring::{BatchItem, MembershipProof};
 use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
 use alloc::vec;
 use alloc::vec::Vec;

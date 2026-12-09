@@ -20,6 +20,8 @@ mod element;
 pub mod hash_to_curve;
 mod io;
 mod msm;
+#[cfg(feature = "alloc")]
+pub mod oom;
 pub mod pedersen;
 mod public;
 #[cfg(feature = "alloc")]

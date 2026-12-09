@@ -2,8 +2,6 @@
 //! Y + b * B` opens to a key `Y` of a ring. The scheme of the membership
 //! proof is a type parameter (see [`MembershipProof`]).
 
-pub mod oom;
-
 use crate::{Element, Error, IoPair, PublicKey, SecretKey, SecretScalar, Suite, pedersen};
 use alloc::vec::Vec;
 use core::fmt::{self, Debug};
@@ -17,13 +15,14 @@ use core::fmt::{self, Debug};
 /// the ring and `Yb`. [`Self::decode`] must accept at most one encoding for
 /// each proof, and no method may panic on decoded data.
 ///
-/// The crate implements [`oom::Proof`], a one-out-of-many proof for each
-/// suite, with no setup and a verifier that reads each key of the ring. The
-/// crate `vrf-ad-bandersnatch` implements `snark::Proof` with its `snark`
-/// feature: the SNARK of [CSSV22](https://eprint.iacr.org/2022/1205), for a
-/// suite with a base field that is the scalar field of a pairing group, such
-/// as Bandersnatch and BLS12-381. It needs a KZG setup, and its verifier needs
-/// only a commitment to the ring. Other schemes can implement it, for example:
+/// The crate implements [`oom::Proof`](crate::oom::Proof), a
+/// one-out-of-many proof for each suite, with no setup and a verifier that
+/// reads each key of the ring. The crate `vrf-ad-bandersnatch` implements
+/// `snark::Proof` with its `snark` feature: the SNARK of
+/// [CSSV22](https://eprint.iacr.org/2022/1205), for a suite with a base field
+/// that is the scalar field of a pairing group, such as Bandersnatch and
+/// BLS12-381. It needs a KZG setup, and its verifier needs only a commitment
+/// to the ring. Other schemes can implement it, for example:
 ///
 /// - Curve Trees (Campanelli, Hall-Andersen and Kamp) on a curve cycle.
 /// - A general SNARK that emulates the base field of the suite.
@@ -69,8 +68,8 @@ pub trait MembershipProof<S: Suite>: Clone {
 /// the ring. The encoding is `pedersen || membership`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof<S: Suite, M> {
-    pedersen: pedersen::Proof<S>,
-    membership: M,
+    pub(crate) pedersen: pedersen::Proof<S>,
+    pub(crate) membership: M,
 }
 
 impl<S: Suite, M: MembershipProof<S>> Proof<S, M> {
@@ -138,10 +137,10 @@ impl<S: Suite, M: MembershipProof<S>> Proof<S, M> {
 /// verifier of its ring, for [`verify_batch`].
 #[derive(Clone)]
 pub struct BatchItem<'a, S: Suite, M: MembershipProof<S>> {
-    pedersen: pedersen::BatchItem<S>,
-    key_commitment: Element<S>,
-    membership: M,
-    verifier: &'a M::Verifier,
+    pub(crate) pedersen: pedersen::BatchItem<S>,
+    pub(crate) key_commitment: Element<S>,
+    pub(crate) membership: M,
+    pub(crate) verifier: &'a M::Verifier,
 }
 
 impl<'a, S: Suite, M: MembershipProof<S>> BatchItem<'a, S, M> {

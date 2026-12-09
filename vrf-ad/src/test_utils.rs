@@ -121,7 +121,8 @@ pub fn blinding_base_is_the_hash<S: Suite>() {
 
 #[cfg(feature = "alloc")]
 mod ring {
-    use crate::ring::{BatchItem, Proof, oom, verify_batch};
+    use crate::oom;
+    use crate::ring::{BatchItem, Proof, verify_batch};
     use crate::{Error, Input, SecretKey, Suite};
     use alloc::vec;
     use alloc::vec::Vec;
