@@ -12,6 +12,8 @@
 //! - `Input::new`, `SecretKey::io_pair` and `Output::hash`.
 //! - Tiny VRF: the proof bytes with zero to three I/O pairs, and the
 //!   verification of the proofs of the other library.
+//! - Thin VRF: the proof bytes with zero to three I/O pairs, and the
+//!   verification of the proofs of the other library.
 //! - `Suite::blinding_base` against `BLINDING_BASE`.
 //! - Pedersen VRF: the proof bytes and the blinding factor with zero to
 //!   three I/O pairs, and the verification of the proofs of the other
@@ -30,6 +32,8 @@
 //!   `PublicKey` and `Output` decoders.
 //! - The strings that each library accepts as a Tiny VRF proof, with the
 //!   scalar strings as `s`.
+//! - The strings that each library accepts as a Thin VRF proof, with one
+//!   string of each class in each part.
 //! - The strings that each library accepts as a Pedersen VRF proof, with one
 //!   string of each class in each part. ark-vrf decodes a key commitment
 //!   that is the identity and rejects it in `verify`. This crate rejects it
@@ -57,18 +61,18 @@
 //!   test checks that it is `from_seed` of 32 bytes of the RNG, as in ark-vrf.
 //! - `Input::new` of data that hashes to the identity: no such data is known.
 //!   A unit test checks the rejection with a toy suite.
-//! - A Tiny or Pedersen VRF proof with trailing bytes: ark-vrf accepts it,
+//! - A Tiny, Thin or Pedersen VRF proof with trailing bytes: ark-vrf accepts it,
 //!   and this crate rejects it.
-//! - The Pedersen VRF batch verifier. It gives only accept or reject, and its
-//!   weights stay in the verifier. The tests of the proof bytes and of the
-//!   cross verification cover its inputs.
+//! - The Thin and Pedersen VRF batch verifiers. They give only accept or
+//!   reject, and their weights stay in the verifier. The tests of the proof
+//!   bytes and of the cross verification cover their inputs.
 //! - `Setup::from_rand_insecure`: ark-vrf takes an RNG of `rand_core` 0.6. A
 //!   unit test checks that an RNG on the XOF stream of a seed gives the setup
 //!   of `Setup::from_seed_insecure`.
 //! - The decoders of the SNARK proof and of the setup types. This crate uses
 //!   the backend types of ark-vrf, and rejects trailing bytes after a proof.
 //! - The one-out-of-many membership proof: ark-vrf does not have it.
-//! - Thin VRF and the hedged nonce. This crate does not have them yet.
+//! - The hedged nonce. This crate does not have it yet.
 
 use ark_vrf::pedersen::PedersenSuite;
 use ark_vrf::reexports::ark_ec::CurveGroup;
@@ -79,7 +83,7 @@ use digest::{ExtendableOutput, Update, XofReader};
 use group::ff::PrimeField;
 use group::{Group, GroupEncoding};
 use std::collections::BTreeSet;
-use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, pedersen, tiny};
+use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, pedersen, thin, tiny};
 use vrf_ad_bandersnatch::{
     BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
 };
@@ -232,6 +236,54 @@ fn tiny_proofs_agree<S: Suite, A: ark_vrf::Suite>() {
     }
 }
 
+/// The two libraries must give the same Thin VRF proof bytes, and each must
+/// verify the proofs of the other, for the reasons of `tiny_proofs_agree`.
+fn thin_proofs_agree<S: Suite, A: ark_vrf::Suite>() {
+    for seed in [[0; 32], [0xff; 32]] {
+        let ours = SecretKey::<S>::from_seed(seed);
+        let theirs = ark_vrf::SecretKey::<A>::from_seed(seed);
+        let inputs: Vec<_> = (0..3).map(pattern).collect();
+        let our_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| ours.io_pair(Input::new(data).unwrap()))
+            .collect();
+        let their_ios: Vec<_> = inputs
+            .iter()
+            .map(|data| theirs.io_pair(ark_vrf::Input::new(data).unwrap()))
+            .collect();
+
+        for count in 0..=inputs.len() {
+            for ad in [vec![], pattern(200)] {
+                let context = format!("seed {seed:02x?}, {count} pairs, ad length {}", ad.len());
+                let our_ios = &our_ios[..count];
+                let their_ios = &their_ios[..count];
+
+                let our_proof = thin::Proof::<S>::prove(our_ios, &ad, &ours);
+                let mut our_bytes = vec![0; thin::Proof::<S>::encoded_len()];
+                our_proof.encode(&mut our_bytes).unwrap();
+                let their_bytes =
+                    ark_bytes(&ark_vrf::thin::Proof::<A>::prove(their_ios, &ad, &theirs));
+                assert_eq!(our_bytes, their_bytes, "{context}");
+
+                let their_proof = thin::Proof::<S>::decode(&their_bytes).unwrap();
+                assert_eq!(
+                    their_proof.verify(our_ios, &ad, &ours.public_key()),
+                    Ok(()),
+                    "{context}"
+                );
+                let our_proof =
+                    ark_vrf::thin::Proof::<A>::deserialize_compressed(&our_bytes[..]).unwrap();
+                assert!(
+                    our_proof
+                        .verify(their_ios, &ad, &theirs.public_key())
+                        .is_ok(),
+                    "{context}"
+                );
+            }
+        }
+    }
+}
+
 /// Each key commitment is `Y + b * B`, so the two libraries give the same
 /// Pedersen VRF proofs only with the same blinding base.
 fn blinding_bases_agree<S: Suite, A: PedersenSuite>() {
@@ -347,6 +399,11 @@ macro_rules! suite_tests {
             #[test]
             fn tiny_proofs_agree() {
                 super::tiny_proofs_agree::<$ours, $theirs>();
+            }
+
+            #[test]
+            fn thin_proofs_agree() {
+                super::thin_proofs_agree::<$ours, $theirs>();
             }
 
             #[test]
@@ -602,6 +659,38 @@ fn tiny_proof_decoders_agree() {
             assert_eq!(ours.is_ok(), theirs.is_ok(), "{bytes:02x?}");
             accepted.insert(ours.is_ok());
         }
+    }
+    assert_eq!(accepted, BTreeSet::from([false, true]));
+}
+
+/// A Thin VRF proof that one library decodes and the other rejects verifies
+/// only in one of them. `element_decoders_agree` and `scalar_decoders_agree`
+/// compare the decoders of each part on all the strings, so each part here
+/// takes one string of each class, with a valid value in the other part.
+#[test]
+fn thin_proof_decoders_agree() {
+    let generator = ark_bytes(&<ArkSuite as ark_vrf::Suite>::GENERATOR);
+    let one = ark_bytes(&ArkScalar::from(1u64));
+    let mut classes = BTreeSet::new();
+    let element_samples: Vec<_> = element_strings()
+        .filter(|bytes| classes.insert(point_bytes(bytes)))
+        .collect();
+    let [order, _] = modulus_and_next(ArkScalar::MODULUS);
+    let scalar_samples = [ark_bytes(&-ArkScalar::from(1u64)), order];
+    let proofs = element_samples
+        .iter()
+        .map(|r| [r.as_slice(), &one].concat())
+        .chain(
+            scalar_samples
+                .iter()
+                .map(|s| [generator.as_slice(), s].concat()),
+        );
+    let mut accepted = BTreeSet::new();
+    for proof in proofs {
+        let ours = thin::Proof::<BandersnatchSha512Ell2>::decode(&proof);
+        let theirs = ark_vrf::thin::Proof::<ArkSuite>::deserialize_compressed(&proof[..]);
+        assert_eq!(ours.is_ok(), theirs.is_ok(), "{proof:02x?}");
+        accepted.insert(ours.is_ok());
     }
     assert_eq!(accepted, BTreeSet::from([false, true]));
 }
