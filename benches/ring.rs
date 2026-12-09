@@ -76,10 +76,10 @@ fn bench_ring_batch<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
         })
         .collect();
     let prepare =
-        |proofs: &[(IoPair<S>, Vec<u8>, RingProof<S>)]| -> Vec<BatchItem<S, oom::Proof<S>>> {
+        |proofs: &[(IoPair<S>, Vec<u8>, RingProof<S>)]| -> Vec<BatchItem<'_, S, oom::Proof<S>>> {
             proofs
                 .iter()
-                .map(|(io, ad, proof)| BatchItem::new(*io, ad, proof))
+                .map(|(io, ad, proof)| BatchItem::new(*io, ad, proof, &ring))
                 .collect()
         };
 
@@ -97,7 +97,7 @@ fn bench_ring_batch<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
     for size in BATCH_SIZES {
         let items = prepare(&proofs[..size]);
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| verify_batch(&ring, black_box(&items)).unwrap());
+            b.iter(|| verify_batch(black_box(&items)).unwrap());
         });
     }
     group.finish();

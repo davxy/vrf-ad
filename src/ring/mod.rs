@@ -3,9 +3,12 @@
 //! proof is a type parameter (see [`MembershipProof`]).
 
 pub mod oom;
+#[cfg(feature = "snark")]
+pub mod snark;
 
 use crate::{Element, Error, IoPair, PublicKey, SecretKey, SecretScalar, Suite, pedersen};
 use alloc::vec::Vec;
+use core::fmt::{self, Debug};
 
 /// Proof that a key commitment `Yb = Y + b * B` opens to a key `Y` of a
 /// ring, with `B` = [`Suite::blinding_base`]: the second part of a
@@ -17,13 +20,13 @@ use alloc::vec::Vec;
 /// each proof, and no method may panic on decoded data.
 ///
 /// The crate implements [`oom::Proof`], a one-out-of-many proof for each
-/// suite, with no setup and a verifier that reads each key of the ring. Other
-/// schemes can implement it, for example:
+/// suite, with no setup and a verifier that reads each key of the ring. With
+/// the `snark` feature, it implements `snark::Proof`, the SNARK of
+/// [CSSV22](https://eprint.iacr.org/2022/1205), for a suite with a base field
+/// that is the scalar field of a pairing group, such as Bandersnatch and
+/// BLS12-381. It needs a KZG setup, and its verifier needs only a commitment
+/// to the ring. Other schemes can implement it, for example:
 ///
-/// - The SNARK of [CSSV22](https://eprint.iacr.org/2022/1205) (crate
-///   `w3f-ring-proof`), for a suite with a base field that is the scalar
-///   field of a pairing group, such as Bandersnatch and BLS12-381. It needs a
-///   KZG setup, and its verifier needs only a commitment to the ring.
 /// - Curve Trees (Campanelli, Hall-Andersen and Kamp) on a curve cycle.
 /// - A general SNARK that emulates the base field of the suite.
 pub trait MembershipProof<S: Suite>: Clone {
@@ -44,9 +47,10 @@ pub trait MembershipProof<S: Suite>: Clone {
     /// key_commitment`. Returns an error if it is not valid.
     fn verify(&self, verifier: &Self::Verifier, key_commitment: Element<S>) -> Result<(), Error>;
 
-    /// Verify the membership proofs of `items` for the ring of `verifier`.
-    /// Returns an error if a proof is not valid.
-    fn verify_batch(verifier: &Self::Verifier, items: &[BatchItem<S, Self>]) -> Result<(), Error>;
+    /// Verify the membership proofs of `items`, each for the ring of its
+    /// verifier. The items can have different rings. Returns an error if a
+    /// proof is not valid.
+    fn verify_batch(items: &[BatchItem<'_, S, Self>]) -> Result<(), Error>;
 
     /// Length of the encoding.
     fn encoded_len(&self) -> usize;
@@ -132,22 +136,30 @@ impl<S: Suite, M: MembershipProof<S>> Proof<S, M> {
     }
 }
 
-/// Ring VRF proof with the hashes of its Pedersen VRF statement, for
-/// [`verify_batch`].
-#[derive(Debug, Clone)]
-pub struct BatchItem<S: Suite, M> {
+/// Ring VRF proof with the hashes of its Pedersen VRF statement and the
+/// verifier of its ring, for [`verify_batch`].
+#[derive(Clone)]
+pub struct BatchItem<'a, S: Suite, M: MembershipProof<S>> {
     pedersen: pedersen::BatchItem<S>,
     key_commitment: Element<S>,
     membership: M,
+    verifier: &'a M::Verifier,
 }
 
-impl<S: Suite, M: MembershipProof<S>> BatchItem<S, M> {
-    /// Prepare `proof` for `ios` and `ad` (see [`pedersen::BatchItem::new`]).
-    pub fn new(ios: impl AsRef<[IoPair<S>]>, ad: impl AsRef<[u8]>, proof: &Proof<S, M>) -> Self {
+impl<'a, S: Suite, M: MembershipProof<S>> BatchItem<'a, S, M> {
+    /// Prepare `proof` for `ios`, `ad` and the ring of `verifier` (see
+    /// [`pedersen::BatchItem::new`]).
+    pub fn new(
+        ios: impl AsRef<[IoPair<S>]>,
+        ad: impl AsRef<[u8]>,
+        proof: &Proof<S, M>,
+        verifier: &'a M::Verifier,
+    ) -> Self {
         Self {
             pedersen: pedersen::BatchItem::new(ios, ad, &proof.pedersen),
             key_commitment: proof.pedersen.key_commitment(),
             membership: proof.membership.clone(),
+            verifier,
         }
     }
 
@@ -160,19 +172,33 @@ impl<S: Suite, M: MembershipProof<S>> BatchItem<S, M> {
     pub fn membership(&self) -> &M {
         &self.membership
     }
+
+    /// The verifier of the ring.
+    pub fn verifier(&self) -> &'a M::Verifier {
+        self.verifier
+    }
 }
 
-/// Verify the proofs of `items` for the ring of `verifier`:
-/// [`pedersen::verify_batch`], then [`MembershipProof::verify_batch`].
-/// Returns an error if a proof is not valid, except with the error
-/// probability of the two batches.
+impl<S: Suite, M: MembershipProof<S> + Debug> Debug for BatchItem<'_, S, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BatchItem")
+            .field("pedersen", &self.pedersen)
+            .field("key_commitment", &self.key_commitment)
+            .field("membership", &self.membership)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Verify the proofs of `items`, each for the ring of its verifier:
+/// [`pedersen::verify_batch`], then [`MembershipProof::verify_batch`]. The
+/// items can have different rings. Returns an error if a proof is not valid,
+/// except with the error probability of the two batches.
 pub fn verify_batch<S: Suite, M: MembershipProof<S>>(
-    verifier: &M::Verifier,
-    items: &[BatchItem<S, M>],
+    items: &[BatchItem<'_, S, M>],
 ) -> Result<(), Error> {
     let pedersen_items: Vec<_> = items.iter().map(|item| item.pedersen).collect();
     pedersen::verify_batch(&pedersen_items)?;
-    M::verify_batch(verifier, items)
+    M::verify_batch(items)
 }
 
 #[cfg(test)]
@@ -201,6 +227,7 @@ pub(crate) mod tests {
         keys.swap(1, 2);
         let other_ring = oom::Ring::new(&keys).unwrap();
         let mut items = Vec::new();
+        let mut other_ring_items = Vec::new();
         for secret in [&secrets[0], &secrets[4]] {
             let ios = [secret.io_pair(Input::new(b"input").unwrap())];
             let proof = RingProof::prove(ios, AD, secret, &ring).unwrap();
@@ -218,11 +245,12 @@ pub(crate) mod tests {
             let mut bytes = vec![0; encoded_len];
             proof.encode(&mut bytes).unwrap();
             assert_eq!(RingProof::decode(&bytes).as_ref(), Ok(&proof));
-            items.push(BatchItem::new(ios, AD, &proof));
+            items.push(BatchItem::new(ios, AD, &proof, &ring));
+            other_ring_items.push(BatchItem::new(ios, AD, &proof, &other_ring));
         }
-        assert_eq!(verify_batch(&ring, &items), Ok(()));
+        assert_eq!(verify_batch(&items), Ok(()));
         assert_eq!(
-            verify_batch(&other_ring, &items),
+            verify_batch(&other_ring_items),
             Err(Error::VerificationFailure)
         );
     }

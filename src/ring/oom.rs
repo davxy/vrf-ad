@@ -10,7 +10,7 @@ use crate::pedersen::{decode_element, decode_scalar, element_len, scalar_len};
 use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::{array, iter};
+use core::{array, iter, ptr};
 use group::Group;
 use group::ff::{Field, PrimeField};
 
@@ -268,9 +268,11 @@ impl<S: Suite> MembershipProof<S> for Proof<S> {
         Ok(())
     }
 
-    /// One linear combination of `n + 4m + 1` terms and `m + 5` terms for each
-    /// proof, for a ring of `n` keys with `m` digits. With the weights `(u, v,
-    /// w)` of each proof, the sum over the proofs of
+    /// Groups the items by ring, the items with the same `&Ring`: two equal
+    /// rings at two places are two groups. For each group, one linear
+    /// combination of `n + 4m + 1` terms and `m + 5` terms for each proof, for
+    /// a ring of `n` keys with `m` digits. With the weights `(u, v, w)` of each
+    /// proof, the sum over the proofs of the group of
     ///
     /// ```text
     /// u * (Com(f; za) - c * Cd - Ca)
@@ -280,49 +282,15 @@ impl<S: Suite> MembershipProof<S> for Proof<S> {
     ///
     /// must be the identity. Returns [`Error::VerificationFailure`] if a proof is
     /// not valid, except with a probability of about `2^-(8 * SECURITY_LEN)`.
-    fn verify_batch(ring: &Ring<S>, items: &[BatchItem<S, Self>]) -> Result<(), Error> {
-        let digits = ring.digits();
-        let mut base_scalars = vec![Scalar::<S>::ZERO; ring.bases.len()];
-        let mut blinding_base_scalar = Scalar::<S>::ZERO;
-        let mut slot_scalars = vec![Scalar::<S>::ZERO; BASE.pow(digits as u32)];
-        let mut item_terms = Vec::with_capacity(items.len() * (digits + 5));
-        let weights = batch_weights(ring, items);
-        for (item, [masks_weight, squares_weight, key_weight]) in items.iter().zip(weights) {
-            let (proof, key_commitment) = (item.membership(), item.key_commitment());
-            let (c, rows) = proof.challenge_and_rows(ring, &key_commitment)?;
-            for (scalar, response) in base_scalars.iter_mut().zip(rows.iter().flatten()) {
-                *scalar += *response * (masks_weight + squares_weight * (c - response));
-            }
-            blinding_base_scalar += masks_weight * proof.masks_opening
-                + squares_weight * proof.squares_opening
-                - key_weight * proof.key_opening;
-            let slot_products = slot_products::<S>(&rows, key_weight);
-            for (scalar, product) in slot_scalars.iter_mut().zip(slot_products) {
-                *scalar += product;
-            }
-
-            let powers = powers::<S>(c, digits + 1);
-            item_terms.extend([
-                (proof.masks.into_item(), -masks_weight),
-                (proof.selectors.into_item(), -(masks_weight * c)),
-                (proof.cross_terms.into_item(), -(squares_weight * c)),
-                (proof.squares.into_item(), -squares_weight),
-                (key_commitment.into_item(), key_weight * powers[digits]),
-            ]);
-            let coefficient_terms = proof.coefficients.iter().zip(&powers);
-            item_terms.extend(
-                coefficient_terms
-                    .map(|(coefficient, power)| (coefficient.into_item(), -(key_weight * power))),
-            );
-        }
-
-        let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_scalars));
-        let terms = ring
-            .commitment_terms(base_scalars, blinding_base_scalar)
-            .chain(key_terms.map(|(key, sum)| (key, -sum)))
-            .chain(item_terms);
-        if !bool::from(linear_combination::<S>(terms).is_identity()) {
-            return Err(Error::VerificationFailure);
+    fn verify_batch(items: &[BatchItem<'_, S, Self>]) -> Result<(), Error> {
+        let mut rest: Vec<_> = items.iter().collect();
+        while let Some(first) = rest.first() {
+            let ring = first.verifier();
+            let (group, others): (Vec<_>, Vec<_>) = rest
+                .into_iter()
+                .partition(|item| ptr::eq(item.verifier(), ring));
+            verify_ring_batch(ring, &group)?;
+            rest = others;
         }
         Ok(())
     }
@@ -558,12 +526,63 @@ impl<S: Suite> Proof<S> {
     }
 }
 
+/// The linear combination of `verify_batch` for the items of `ring`.
+fn verify_ring_batch<S: Suite>(
+    ring: &Ring<S>,
+    items: &[&BatchItem<'_, S, Proof<S>>],
+) -> Result<(), Error> {
+    let digits = ring.digits();
+    let mut base_scalars = vec![Scalar::<S>::ZERO; ring.bases.len()];
+    let mut blinding_base_scalar = Scalar::<S>::ZERO;
+    let mut slot_scalars = vec![Scalar::<S>::ZERO; BASE.pow(digits as u32)];
+    let mut item_terms = Vec::with_capacity(items.len() * (digits + 5));
+    let weights = batch_weights(ring, items);
+    for (item, [masks_weight, squares_weight, key_weight]) in items.iter().zip(weights) {
+        let (proof, key_commitment) = (item.membership(), item.key_commitment());
+        let (c, rows) = proof.challenge_and_rows(ring, &key_commitment)?;
+        for (scalar, response) in base_scalars.iter_mut().zip(rows.iter().flatten()) {
+            *scalar += *response * (masks_weight + squares_weight * (c - response));
+        }
+        blinding_base_scalar += masks_weight * proof.masks_opening
+            + squares_weight * proof.squares_opening
+            - key_weight * proof.key_opening;
+        let slot_products = slot_products::<S>(&rows, key_weight);
+        for (scalar, product) in slot_scalars.iter_mut().zip(slot_products) {
+            *scalar += product;
+        }
+
+        let powers = powers::<S>(c, digits + 1);
+        item_terms.extend([
+            (proof.masks.into_item(), -masks_weight),
+            (proof.selectors.into_item(), -(masks_weight * c)),
+            (proof.cross_terms.into_item(), -(squares_weight * c)),
+            (proof.squares.into_item(), -squares_weight),
+            (key_commitment.into_item(), key_weight * powers[digits]),
+        ]);
+        let coefficient_terms = proof.coefficients.iter().zip(&powers);
+        item_terms.extend(
+            coefficient_terms
+                .map(|(coefficient, power)| (coefficient.into_item(), -(key_weight * power))),
+        );
+    }
+
+    let key_terms = ring.keys.iter().copied().zip(ring.key_sums(slot_scalars));
+    let terms = ring
+        .commitment_terms(base_scalars, blinding_base_scalar)
+        .chain(key_terms.map(|(key, sum)| (key, -sum)))
+        .chain(item_terms);
+    if !bool::from(linear_combination::<S>(terms).is_identity()) {
+        return Err(Error::VerificationFailure);
+    }
+    Ok(())
+}
+
 /// The weights `(u, v, w)` of the three equations of each item: short scalars
 /// of `XOF(ring transcript || Tag::BatchVerify || items)`, with `Yb || Ca ||
 /// Cd || Cp || Cq || X_0 .. X_{m-1} || f || za || zp || z` for each item.
 fn batch_weights<S: Suite>(
     ring: &Ring<S>,
-    items: &[BatchItem<S, Proof<S>>],
+    items: &[&BatchItem<'_, S, Proof<S>>],
 ) -> impl Iterator<Item = [Scalar<S>; 3]> + use<S> {
     let mut transcript = ring.transcript.clone();
     transcript.tag(Tag::BatchVerify);
@@ -606,7 +625,7 @@ mod tests {
 
     type Membership = Proof<TestSuite>;
     type RingProof = crate::ring::Proof<TestSuite, Membership>;
-    type RingBatchItem = BatchItem<TestSuite, Membership>;
+    type RingBatchItem<'a> = BatchItem<'a, TestSuite, Membership>;
 
     const AD: &[u8] = b"additional data";
 
@@ -1664,7 +1683,7 @@ mod tests {
 
     /// Proofs of the keys of the ring in turn, with zero to three pairs and
     /// with other `ad`.
-    fn honest_items(ring: &Ring<TestSuite>, count: usize) -> Vec<RingBatchItem> {
+    fn honest_items(ring: &Ring<TestSuite>, count: usize) -> Vec<RingBatchItem<'_>> {
         (0..count)
             .map(|position| {
                 let secret = secret(position % ring.keys.len());
@@ -1672,17 +1691,19 @@ mod tests {
                 let ios = &ios[..position % 4];
                 let ad = [position as u8];
                 let proof = RingProof::prove(ios, ad, &secret, ring).unwrap();
-                BatchItem::new(ios, ad, &proof)
+                BatchItem::new(ios, ad, &proof, ring)
             })
             .collect()
     }
 
-    /// A batch item for the first pair of `secret`, with `membership` as the
-    /// membership proof for the blinding factor of the Pedersen VRF proof.
-    fn item_with(
+    /// A batch item for `ring` and the first pair of `secret`, with
+    /// `membership` as the membership proof for the blinding factor of the
+    /// Pedersen VRF proof.
+    fn item_with<'a>(
+        ring: &'a Ring<TestSuite>,
         secret: &SecretKey<TestSuite>,
         membership: impl FnOnce(&SecretScalar<TestSuite>, Element<TestSuite>) -> Membership,
-    ) -> RingBatchItem {
+    ) -> RingBatchItem<'a> {
         let ios = &io_pairs(secret)[..1];
         let (pedersen, blinding) = pedersen::Proof::prove(ios, AD, secret);
         let membership = membership(&blinding, pedersen.key_commitment());
@@ -1690,7 +1711,7 @@ mod tests {
             pedersen,
             membership,
         };
-        BatchItem::new(ios, AD, &proof)
+        BatchItem::new(ios, AD, &proof, ring)
     }
 
     /// The key with the secret scalar `(x_first + x_second) / 2`: a new key,
@@ -1710,11 +1731,79 @@ mod tests {
             let items = honest_items(&ring, 9);
             for count in [0, 1, 2, 9] {
                 assert_eq!(
-                    verify_batch(&ring, &items[..count]),
+                    verify_batch(&items[..count]),
                     Ok(()),
                     "{len} keys, {count} proofs"
                 );
             }
+        }
+    }
+
+    /// Four proofs for each of `rings`, in turn: one proof of each ring,
+    /// then the next proof of each ring.
+    fn mixed_items(rings: &[Ring<TestSuite>]) -> Vec<RingBatchItem<'_>> {
+        let mut items: Vec<_> = rings
+            .iter()
+            .map(|ring| honest_items(ring, 4).into_iter())
+            .collect();
+        let mut mixed = Vec::new();
+        for _ in 0..4 {
+            mixed.extend(items.iter_mut().map(|items| items.next().unwrap()));
+        }
+        mixed
+    }
+
+    /// A batch can hold proofs of many rings, as the batches of ark-vrf can.
+    /// It must check each proof with the ring of its item, for rings with
+    /// one, two and three digits in any order. Two equal rings at two places
+    /// are two rings for the batch.
+    #[test]
+    fn batches_of_many_rings_verify() {
+        let rings = [ring(3), ring(6), ring(17), ring(6)];
+        let items = mixed_items(&rings);
+        for count in [1, 5, 16] {
+            assert_eq!(verify_batch(&items[..count]), Ok(()), "{count} proofs");
+        }
+    }
+
+    /// One invalid proof must fail a batch of many rings, in each ring and at
+    /// each position. Thus the batch checks the items of each ring, and not
+    /// only the items of the first ring.
+    #[test]
+    fn one_bad_proof_fails_the_batch_of_many_rings() {
+        let rings = [ring(3), ring(6), ring(17)];
+        let honest = mixed_items(&rings);
+        for position in 0..honest.len() {
+            let mut items = honest.clone();
+            items[position].membership.key_opening += ToyGroup::ONE;
+            assert_eq!(
+                verify_batch(&items),
+                Err(Error::VerificationFailure),
+                "position {position}"
+            );
+        }
+    }
+
+    /// The verifier of an item gives the ring of its proof. A proof for one
+    /// ring with the verifier of another ring must fail the batch: a ring
+    /// with the same keys in another order, and a ring with more digits.
+    #[test]
+    fn proof_with_verifier_of_other_ring_fails() {
+        let mut keys = keys(6);
+        let ring = Ring::new(&keys).unwrap();
+        keys.swap(0, 1);
+        let other_rings = [Ring::new(&keys).unwrap(), self::ring(17)];
+        let member = secret(2);
+        let ios = &io_pairs(&member)[..1];
+        let proof = RingProof::prove(ios, AD, &member, &ring).unwrap();
+        for (index, other_ring) in other_rings.iter().enumerate() {
+            let mut items = honest_items(other_ring, 3);
+            items.push(BatchItem::new(ios, AD, &proof, other_ring));
+            assert_eq!(
+                verify_batch(&items),
+                Err(Error::VerificationFailure),
+                "other ring {index}"
+            );
         }
     }
 
@@ -1731,8 +1820,8 @@ mod tests {
         let member = secret(2);
         let ios = &io_pairs(&member)[..1];
         let proof = RingProof::prove(ios, AD, &member, &ring).unwrap();
-        let honest = BatchItem::new(ios, AD, &proof);
-        assert_eq!(verify_batch(&ring, slice::from_ref(&honest)), Ok(()));
+        let honest = BatchItem::new(ios, AD, &proof, &ring);
+        assert_eq!(verify_batch(slice::from_ref(&honest)), Ok(()));
 
         let mut other_masks_opening = honest.clone();
         other_masks_opening.membership.masks_opening += ToyGroup::ONE;
@@ -1745,29 +1834,32 @@ mod tests {
         let other_ring_proof = RingProof::prove(ios, AD, &member, &other_ring).unwrap();
 
         let bad_items = [
-            ("ad", BatchItem::new(ios, b"other data", &proof)),
+            ("ad", BatchItem::new(ios, b"other data", &proof, &ring)),
             ("masks equation", other_masks_opening),
             (
                 "squares equation",
-                item_with(&blend(0, 1), |blinding, key_commitment| {
+                item_with(&ring, &blend(0, 1), |blinding, key_commitment| {
                     affine_forgery(&ring, blinding, key_commitment)
                 }),
             ),
             ("key equation", other_key_opening),
             (
                 "key not in the ring",
-                item_with(&secret(9), |blinding, key_commitment| {
+                item_with(&ring, &secret(9), |blinding, key_commitment| {
                     Membership::prove_for(&ring, 2, blinding, key_commitment)
                 }),
             ),
-            ("other ring", BatchItem::new(ios, AD, &other_ring_proof)),
+            (
+                "other ring",
+                BatchItem::new(ios, AD, &other_ring_proof, &ring),
+            ),
         ];
         for (name, bad_item) in bad_items {
             for position in 0..9 {
                 let mut items = honest_items(&ring, 9);
                 items[position] = bad_item.clone();
                 assert_eq!(
-                    verify_batch(&ring, &items),
+                    verify_batch(&items),
                     Err(Error::VerificationFailure),
                     "{name}, position {position}"
                 );
@@ -1785,10 +1877,11 @@ mod tests {
         let ring = ring(4);
         let double = *secret(0).scalar().expose_secret() * ToyGroup::from(2);
         let forged_items = [
-            item_with(&blend(0, 3), |blinding, key_commitment| {
+            item_with(&ring, &blend(0, 3), |blinding, key_commitment| {
                 extra_row_forgery(&ring, blinding, key_commitment)
             }),
             item_with(
+                &ring,
                 &SecretKey::from_scalar(double).unwrap(),
                 |blinding, key_commitment| scaled_key_forgery(&ring, blinding, key_commitment),
             ),
@@ -1798,7 +1891,7 @@ mod tests {
                 let mut items = honest_items(&ring, 3);
                 items[position] = forged.clone();
                 assert_eq!(
-                    verify_batch(&ring, &items),
+                    verify_batch(&items),
                     Err(Error::VerificationFailure),
                     "forgery {forgery}, position {position}"
                 );
@@ -1858,12 +1951,13 @@ mod tests {
 
         let pedersen = honest_items(&ring, 1)[0].pedersen;
         let weights = |key_commitment, membership: &Membership| {
-            let items = [BatchItem {
+            let item = BatchItem {
                 pedersen,
                 key_commitment,
                 membership: membership.clone(),
-            }];
-            batch_weights(&ring, &items).next().unwrap()
+                verifier: &ring,
+            };
+            batch_weights(&ring, &[&item]).next().unwrap()
         };
         assert_eq!(
             weights(other_bytes_key_commitment, &other_bytes),
@@ -1895,6 +1989,7 @@ mod tests {
                 ToyGroup::from(u64::from_le_bytes(bytes))
             })
             .collect();
+        let items: Vec<_> = items.iter().collect();
         let weights: Vec<_> = batch_weights(&ring, &items).take(2).flatten().collect();
         assert_eq!(weights, expected);
     }
@@ -1913,9 +2008,9 @@ mod tests {
             |proof| &mut proof.squares_opening,
             |proof| &mut proof.key_opening,
         ];
-        let fails = |items: &[RingBatchItem], name: &str| {
+        let fails = |items: &[RingBatchItem<'_>], name: &str| {
             assert_eq!(
-                verify_batch(&ring, items),
+                verify_batch(items),
                 Err(Error::VerificationFailure),
                 "{name}"
             );
@@ -1954,8 +2049,9 @@ mod tests {
         let keys = keys(6);
         let ring = Ring::new(&keys).unwrap();
         let items = honest_items(&ring, 2);
-        let weights = |ring: &Ring<TestSuite>, items: &[RingBatchItem]| -> Vec<ToyGroup> {
-            let weights: Vec<_> = batch_weights(ring, items).take(2).flatten().collect();
+        let weights = |ring: &Ring<TestSuite>, items: &[RingBatchItem<'_>]| -> Vec<ToyGroup> {
+            let items: Vec<_> = items.iter().collect();
+            let weights: Vec<_> = batch_weights(ring, &items).take(2).flatten().collect();
             assert_eq!(weights.len(), 6);
             weights
         };
@@ -1969,7 +2065,7 @@ mod tests {
         other_key[5] = self::keys(7)[6];
         differ("ring", weights(&Ring::new(&other_key).unwrap(), &items));
 
-        let check = |name: &str, change: &dyn Fn(&mut RingBatchItem)| {
+        let check = |name: &str, change: &dyn Fn(&mut RingBatchItem<'_>)| {
             for position in 0..items.len() {
                 let mut changed = items.clone();
                 change(&mut changed[position]);

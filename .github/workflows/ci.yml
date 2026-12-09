@@ -65,7 +65,8 @@ jobs:
       matrix:
         features:
           - ""
-          - "--all-features"
+          # All features but `getrandom`, which needs the random source of an OS.
+          - "--features alloc,bandersnatch,decaf448,snark"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
