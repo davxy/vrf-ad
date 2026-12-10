@@ -14,6 +14,8 @@ use zeroize::Zeroize;
 pub(crate) enum Tag {
     /// Statement of a Tiny VRF proof, after `SUITE_ID` ([`statement`]).
     TinyVrf = 0x00,
+    /// Statement of a Thin VRF proof, after `SUITE_ID` ([`statement`]).
+    ThinVrf = 0x01,
     /// Statement of a Pedersen VRF proof, after `SUITE_ID` ([`statement`]).
     PedersenVrf = 0x02,
     /// Statement of a ring membership proof, after `SUITE_ID`
@@ -39,7 +41,8 @@ pub(crate) enum Tag {
     /// Challenge, after the statement and before the commitment ([`challenge`]).
     Challenge = 0x40,
     /// Weights of a batch verification, after the scheme tag
-    /// ([`verify_batch`](crate::pedersen::verify_batch)).
+    /// ([`pedersen::verify_batch`](crate::pedersen::verify_batch),
+    /// [`thin::verify_batch`](crate::thin::verify_batch)).
     BatchVerify = 0x50,
     /// Hash to the group: the DST is `SUITE_ID || 0x60`
     /// ([`HASH_TO_GROUP_TAG`](crate::HASH_TO_GROUP_TAG)).

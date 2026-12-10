@@ -30,6 +30,7 @@ mod secret;
 #[cfg(any(test, feature = "test-utils"))]
 #[doc(hidden)]
 pub mod test_utils;
+pub mod thin;
 pub mod tiny;
 pub mod xof;
 
