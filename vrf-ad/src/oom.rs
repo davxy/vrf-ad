@@ -271,17 +271,13 @@ impl<S: Suite> MembershipProof<S> for Proof<S> {
         Ok(Self::prove_for(ring, index, blinding, key_commitment))
     }
 
-    /// Verify the proof for `ring` and `Yb = key_commitment`. Returns
-    /// [`Error::VerificationFailure`] if it is not valid.
+    /// Verify the proof for `ring` and `Yb = key_commitment`: the linear
+    /// combination of [`Self::verify_batch`] for this proof alone, which checks
+    /// the three equations together. Returns [`Error::VerificationFailure`] if
+    /// it is not valid, except with a probability of about `2^-(8 *
+    /// SECURITY_LEN)`.
     fn verify(&self, ring: &Ring<S>, key_commitment: Element<S>) -> Result<(), Error> {
-        let (c, rows) = self.challenge_and_rows(ring, &key_commitment)?;
-        if !self.masks_equation(ring, c, &rows)
-            || !self.squares_equation(ring, c, &rows)
-            || !self.key_equation(ring, key_commitment, c, &rows)
-        {
-            return Err(Error::VerificationFailure);
-        }
-        Ok(())
+        verify_ring_batch(ring, &[(self, key_commitment)])
     }
 
     /// Groups the items by ring, the items with the same `&Ring`: two equal
@@ -306,7 +302,11 @@ impl<S: Suite> MembershipProof<S> for Proof<S> {
             let (group, others): (Vec<_>, Vec<_>) = rest
                 .into_iter()
                 .partition(|item| ptr::eq(item.verifier(), ring));
-            verify_ring_batch(ring, &group)?;
+            let proofs: Vec<_> = group
+                .iter()
+                .map(|item| (item.membership(), item.key_commitment()))
+                .collect();
+            verify_ring_batch(ring, &proofs)?;
             rest = others;
         }
         Ok(())
@@ -500,64 +500,23 @@ impl<S: Suite> Proof<S> {
         };
         rows.iter().map(row).collect()
     }
-
-    /// `Ca + c * Cd = Com(f; za)`: each `f[j][i]` is `d[j][i] * c + a[j][i]`
-    /// for the committed `d` and `a`.
-    fn masks_equation(&self, ring: &Ring<S>, c: Scalar<S>, rows: &[Row<S>]) -> bool {
-        let values = rows.iter().flatten().copied();
-        let terms = ring.commitment_terms(values, self.masks_opening);
-        let terms = terms.chain([(self.selectors.into_item(), -c)]);
-        linear_combination::<S>(terms) == self.masks.into_item()
-    }
-
-    /// `c * Cp + Cq = Com(f * (c - f); zp)`: each `d[j][i]` is 0 or 1.
-    fn squares_equation(&self, ring: &Ring<S>, c: Scalar<S>, rows: &[Row<S>]) -> bool {
-        let values = rows
-            .iter()
-            .flatten()
-            .map(|response| *response * (c - response));
-        let terms = ring.commitment_terms(values, self.squares_opening);
-        let terms = terms.chain([(self.cross_terms.into_item(), -c)]);
-        linear_combination::<S>(terms) == self.squares.into_item()
-    }
-
-    /// `c^m * Yb - sum_k (prod_j f[j][k_j]) * Y_k - sum_j c^j * X_j = z * B`.
-    fn key_equation(
-        &self,
-        ring: &Ring<S>,
-        key_commitment: Element<S>,
-        c: Scalar<S>,
-        rows: &[Row<S>],
-    ) -> bool {
-        let slot_products = slot_products::<S>(rows, Scalar::<S>::ONE);
-        let key_terms = ring.key_terms(slot_products);
-        let powers = powers::<S>(c, rows.len() + 1);
-        let coefficient_terms = self.coefficients.iter().zip(&powers);
-        let terms = key_terms
-            .into_iter()
-            .map(|(key, sum)| (key, -sum))
-            .chain(coefficient_terms.map(|(coefficient, power)| (coefficient.into_item(), -*power)))
-            .chain([
-                (key_commitment.into_item(), powers[rows.len()]),
-                (ring.blinding_base, -self.key_opening),
-            ]);
-        linear_combination::<S>(terms).is_identity().into()
-    }
 }
 
-/// The linear combination of `verify_batch` for the items of `ring`.
+/// The linear combination of `verify_batch` for `proofs` of `ring`, each with
+/// its `Yb`.
 fn verify_ring_batch<S: Suite>(
     ring: &Ring<S>,
-    items: &[&BatchItem<'_, S, Proof<S>>],
+    proofs: &[(&Proof<S>, Element<S>)],
 ) -> Result<(), Error> {
     let digits = ring.digits();
     let mut base_scalars = vec![Scalar::<S>::ZERO; ring.bases.len()];
     let mut blinding_base_scalar = Scalar::<S>::ZERO;
     let mut slot_scalars = vec![Scalar::<S>::ZERO; BASE.pow(digits as u32)];
-    let mut item_terms = Vec::with_capacity(items.len() * (digits + 5));
-    let weights = batch_weights(ring, items);
-    for (item, [masks_weight, squares_weight, key_weight]) in items.iter().zip(weights) {
-        let (proof, key_commitment) = (item.membership(), item.key_commitment());
+    let mut item_terms = Vec::with_capacity(proofs.len() * (digits + 5));
+    let weights = batch_weights(ring, proofs);
+    for (&(proof, key_commitment), [masks_weight, squares_weight, key_weight]) in
+        proofs.iter().zip(weights)
+    {
         let (c, rows) = proof.challenge_and_rows(ring, &key_commitment)?;
         for (scalar, response) in base_scalars.iter_mut().zip(rows.iter().flatten()) {
             *scalar += *response * (masks_weight + squares_weight * (c - response));
@@ -596,19 +555,19 @@ fn verify_ring_batch<S: Suite>(
     Ok(())
 }
 
-/// The weights `(u, v, w)` of the three equations of each item: short scalars
-/// of `XOF(ring transcript || Tag::BatchVerify || items)`, with `Yb || Ca ||
-/// Cd || Cp || Cq || X_0 .. X_{m-1} || f || za || zp || z` for each item.
+/// The weights `(u, v, w)` of the three equations of each proof: short
+/// scalars of `XOF(ring transcript || Tag::BatchVerify || proofs)`, with `Yb ||
+/// Ca || Cd || Cp || Cq || X_0 .. X_{m-1} || f || za || zp || z` for each
+/// proof.
 fn batch_weights<S: Suite>(
     ring: &Ring<S>,
-    items: &[&BatchItem<'_, S, Proof<S>>],
+    proofs: &[(&Proof<S>, Element<S>)],
 ) -> impl Iterator<Item = [Scalar<S>; 3]> + use<S> {
     let mut transcript = ring.transcript.clone();
     transcript.tag(Tag::BatchVerify);
-    for item in items {
-        let proof = item.membership();
+    for (proof, key_commitment) in proofs {
         let commitments = [
-            item.key_commitment(),
+            *key_commitment,
             proof.masks,
             proof.selectors,
             proof.cross_terms,
@@ -650,6 +609,56 @@ mod tests {
 
     /// A part of a proof, and a change of it.
     type Change = (&'static str, fn(&mut Membership));
+
+    /// The three equations of a proof, each on its own, so that a test can
+    /// show which one rejects a forged proof.
+    impl<S: Suite> Proof<S> {
+        /// `Ca + c * Cd = Com(f; za)`: each `f[j][i]` is `d[j][i] * c + a[j][i]`
+        /// for the committed `d` and `a`.
+        fn masks_equation(&self, ring: &Ring<S>, c: Scalar<S>, rows: &[Row<S>]) -> bool {
+            let values = rows.iter().flatten().copied();
+            let terms = ring.commitment_terms(values, self.masks_opening);
+            let terms = terms.chain([(self.selectors.into_item(), -c)]);
+            linear_combination::<S>(terms) == self.masks.into_item()
+        }
+
+        /// `c * Cp + Cq = Com(f * (c - f); zp)`: each `d[j][i]` is 0 or 1.
+        fn squares_equation(&self, ring: &Ring<S>, c: Scalar<S>, rows: &[Row<S>]) -> bool {
+            let values = rows
+                .iter()
+                .flatten()
+                .map(|response| *response * (c - response));
+            let terms = ring.commitment_terms(values, self.squares_opening);
+            let terms = terms.chain([(self.cross_terms.into_item(), -c)]);
+            linear_combination::<S>(terms) == self.squares.into_item()
+        }
+
+        /// `c^m * Yb - sum_k (prod_j f[j][k_j]) * Y_k - sum_j c^j * X_j = z * B`.
+        fn key_equation(
+            &self,
+            ring: &Ring<S>,
+            key_commitment: Element<S>,
+            c: Scalar<S>,
+            rows: &[Row<S>],
+        ) -> bool {
+            let slot_products = slot_products::<S>(rows, Scalar::<S>::ONE);
+            let key_terms = ring.key_terms(slot_products);
+            let powers = powers::<S>(c, rows.len() + 1);
+            let coefficient_terms = self.coefficients.iter().zip(&powers);
+            let terms = key_terms
+                .into_iter()
+                .map(|(key, sum)| (key, -sum))
+                .chain(
+                    coefficient_terms
+                        .map(|(coefficient, power)| (coefficient.into_item(), -*power)),
+                )
+                .chain([
+                    (key_commitment.into_item(), powers[rows.len()]),
+                    (ring.blinding_base, -self.key_opening),
+                ]);
+            linear_combination::<S>(terms).is_identity().into()
+        }
+    }
 
     /// The secret key of the ring key `index`.
     fn secret(index: usize) -> SecretKey<TestSuite> {
@@ -1759,6 +1768,16 @@ mod tests {
         BatchItem::new(ios, AD, &proof, ring)
     }
 
+    /// The membership proof of each item, with its `Yb`.
+    fn membership_proofs<'a>(
+        items: &'a [RingBatchItem<'_>],
+    ) -> Vec<(&'a Membership, Element<TestSuite>)> {
+        items
+            .iter()
+            .map(|item| (&item.membership, item.key_commitment))
+            .collect()
+    }
+
     /// The key with the secret scalar `(x_first + x_second) / 2`: a new key,
     /// which two members can make together.
     fn blend(first: usize, second: usize) -> SecretKey<TestSuite> {
@@ -2012,15 +2031,10 @@ mod tests {
         };
         assert_eq!(encoded(&other_bytes), encoded(&shown));
 
-        let pedersen = honest_items(&ring, 1)[0].pedersen;
         let weights = |key_commitment, membership: &Membership| {
-            let item = BatchItem {
-                pedersen,
-                key_commitment,
-                membership: membership.clone(),
-                verifier: &ring,
-            };
-            batch_weights(&ring, &[&item]).next().unwrap()
+            batch_weights(&ring, &[(membership, key_commitment)])
+                .next()
+                .unwrap()
         };
         assert_eq!(
             weights(other_bytes_key_commitment, &other_bytes),
@@ -2052,8 +2066,8 @@ mod tests {
                 ToyGroup::from(u64::from_le_bytes(bytes))
             })
             .collect();
-        let items: Vec<_> = items.iter().collect();
-        let weights: Vec<_> = batch_weights(&ring, &items).take(2).flatten().collect();
+        let proofs = membership_proofs(&items);
+        let weights: Vec<_> = batch_weights(&ring, &proofs).take(2).flatten().collect();
         assert_eq!(weights, expected);
     }
 
@@ -2102,6 +2116,41 @@ mod tests {
         fails(&items, "zp and z");
     }
 
+    /// `verify` checks one weighted sum of the three equations, and the
+    /// scalar of `B` in it is `u * za + v * zp - w * z`. With equal weights,
+    /// the same error in two openings of one proof cancels there.
+    #[test]
+    fn cancelling_errors_fail_verify() {
+        let ring = ring(6);
+        let blinding = blinding(77);
+        let key_commitment = commitment_of(&ring, 2, &blinding);
+        let honest = prove_index(&ring, 2, &blinding);
+        assert_eq!(honest.verify(&ring, key_commitment), Ok(()));
+        let changes: [Change; 3] = [
+            ("za and zp", |proof| {
+                proof.masks_opening += ToyGroup::from(5);
+                proof.squares_opening -= ToyGroup::from(5);
+            }),
+            ("za and z", |proof| {
+                proof.masks_opening += ToyGroup::from(5);
+                proof.key_opening += ToyGroup::from(5);
+            }),
+            ("zp and z", |proof| {
+                proof.squares_opening += ToyGroup::from(5);
+                proof.key_opening += ToyGroup::from(5);
+            }),
+        ];
+        for (name, change) in changes {
+            let mut proof = honest.clone();
+            change(&mut proof);
+            assert_eq!(
+                proof.verify(&ring, key_commitment),
+                Err(Error::VerificationFailure),
+                "{name}"
+            );
+        }
+    }
+
     /// If a prover can change a value of the batch and keep a weight, it can
     /// fit invalid proofs to the weights, so that their errors cancel. Thus
     /// each weight depends on the ring and on each value of each proof. The
@@ -2113,8 +2162,8 @@ mod tests {
         let ring = Ring::new(&keys).unwrap();
         let items = honest_items(&ring, 2);
         let weights = |ring: &Ring<TestSuite>, items: &[RingBatchItem<'_>]| -> Vec<ToyGroup> {
-            let items: Vec<_> = items.iter().collect();
-            let weights: Vec<_> = batch_weights(ring, &items).take(2).flatten().collect();
+            let proofs = membership_proofs(items);
+            let weights: Vec<_> = batch_weights(ring, &proofs).take(2).flatten().collect();
             assert_eq!(weights.len(), 6);
             weights
         };
