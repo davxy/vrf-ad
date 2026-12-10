@@ -5,84 +5,145 @@
 pub(crate) use self::pippenger::Tables;
 #[cfg(feature = "alloc")]
 use self::pippenger::{MIN_TERMS, pippenger};
-use self::straus::straus;
+use self::straus::{Term, straus};
 use crate::{Scalar, Suite};
 
+/// Number of terms of one Straus chain without `alloc`: their tables are on
+/// the stack.
+#[cfg(not(feature = "alloc"))]
+const CHAIN_LEN: usize = 4;
+
 /// `sum_i scalar_i * element_i`: Pippenger from `MIN_TERMS` terms with
-/// `alloc`, else Straus. Variable time: use it only for public values.
+/// `alloc`, else Straus, with one chain for all terms with `alloc`, and one
+/// for each `CHAIN_LEN` terms without. Variable time: use it only for public
+/// values.
 pub(crate) fn linear_combination<S: Suite>(
     terms: impl IntoIterator<Item = (S::Group, Scalar<S>)>,
 ) -> S::Group {
     #[cfg(feature = "alloc")]
-    let terms = {
+    {
         let terms: alloc::vec::Vec<_> = terms.into_iter().collect();
         if terms.len() >= MIN_TERMS {
             return pippenger::<S>(&terms);
         }
-        terms
-    };
-    straus::<S>(terms)
+        let mut chain: alloc::vec::Vec<_> = terms.iter().map(|_| Term::empty()).collect();
+        straus::<S>(terms, &mut chain)
+    }
+    #[cfg(not(feature = "alloc"))]
+    {
+        let mut chain: [Term<S>; CHAIN_LEN] = core::array::from_fn(|_| Term::empty());
+        straus::<S>(terms, &mut chain)
+    }
 }
 
-/// Straus multi-scalar multiplication with a window of one bit: one chain of
-/// doublings for a group of terms. See the Handbook of Elliptic and
-/// Hyperelliptic Curve Cryptography, Algorithm 9.23.
+/// The digit of the window of `window` bits at bit `start` of the
+/// little-endian integer `bytes` of `bit_len` bits: `v + b - 2^w * t`, with
+/// `v` the bits of the window, `t` its top bit and `b` the bit below it, so it
+/// is in `[-2^(w-1), 2^(w-1)]`. The `b` of each window adds back the `2^w * t`
+/// of the window below, and the window above the top bit adds back the last
+/// one.
+fn digit(bytes: &[u8], bit_len: usize, start: usize, window: usize) -> isize {
+    let bit = |index: usize| match index < bit_len {
+        true => isize::from((bytes[index / 8] >> (index % 8)) & 1),
+        false => 0,
+    };
+    let value = (0..window).fold(0, |value, offset| value | bit(start + offset) << offset);
+    let below = start.checked_sub(1).map_or(0, bit);
+    value + below - ((value >> (window - 1)) << window)
+}
+
+/// Number of bits of the little-endian integer `bytes`, without the leading
+/// zeros.
+fn bit_len(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |top| 8 * top + 8 - bytes[top].leading_zeros() as usize)
+}
+
+/// Straus multi-scalar multiplication: one chain of doubles for the terms of
+/// a chain, and for each window, the multiple of each element for its signed
+/// digit. See the Handbook of Elliptic and Hyperelliptic Curve Cryptography,
+/// Algorithm 9.23.
 mod straus {
+    use super::{bit_len, digit};
     use crate::common::{MAX_INTEGER_LEN, scalar_to_le_bytes};
     use crate::{Scalar, Suite};
     use group::Group;
-    use group::ff::{Field, PrimeField};
 
-    /// Number of terms in one pass. The table of a pass has `2^GROUP_LEN`
-    /// elements.
-    const GROUP_LEN: usize = 4;
+    /// Number of bits of a digit: the fastest of 3 to 6 bits on Bandersnatch
+    /// and Decaf448.
+    const WINDOW: usize = 5;
 
-    /// `sum_i scalar_i * element_i`, with one pass for each group of
-    /// `GROUP_LEN` terms.
+    /// A term of a chain: the multiples `1..=2^(WINDOW-1)` of its element,
+    /// and its scalar as a little-endian integer.
+    pub(super) struct Term<S: Suite> {
+        multiples: [S::Group; 1 << (WINDOW - 1)],
+        scalar: [u8; MAX_INTEGER_LEN],
+    }
+
+    impl<S: Suite> Term<S> {
+        /// A place for a term, with no group operation.
+        pub(super) fn empty() -> Self {
+            Self {
+                multiples: [S::Group::identity(); 1 << (WINDOW - 1)],
+                scalar: [0; MAX_INTEGER_LEN],
+            }
+        }
+
+        fn new((element, scalar): (S::Group, Scalar<S>)) -> Self {
+            let mut multiples = [element; 1 << (WINDOW - 1)];
+            for index in 1..multiples.len() {
+                multiples[index] = multiples[index - 1] + element;
+            }
+            Self {
+                multiples,
+                scalar: scalar_to_le_bytes(&scalar),
+            }
+        }
+    }
+
+    /// `sum_i scalar_i * element_i`, with one chain for each `chain.len()`
+    /// terms.
     pub(super) fn straus<S: Suite>(
         terms: impl IntoIterator<Item = (S::Group, Scalar<S>)>,
+        chain: &mut [Term<S>],
     ) -> S::Group {
         let mut terms = terms.into_iter();
-        let mut group = [(S::Group::identity(), Scalar::<S>::ZERO); GROUP_LEN];
         let mut sum = S::Group::identity();
         loop {
             let mut len = 0;
-            for (slot, term) in group.iter_mut().zip(&mut terms) {
-                *slot = term;
+            for (slot, term) in chain.iter_mut().zip(&mut terms) {
+                *slot = Term::new(term);
                 len += 1;
             }
             if len == 0 {
                 return sum;
             }
-            sum += pass::<S>(&group[..len]);
+            sum += chain_sum(&chain[..len]);
         }
     }
 
-    /// One Straus pass. Entry `index` of the table is the sum of the elements
-    /// of the terms `j` with the bit `j` of `index` set. Each column of scalar
-    /// bits gives one index.
-    fn pass<S: Suite>(terms: &[(S::Group, Scalar<S>)]) -> S::Group {
-        let mut table = [S::Group::identity(); 1 << GROUP_LEN];
-        for index in 1_usize..1 << terms.len() {
-            let lowest = index.trailing_zeros() as usize;
-            table[index] = table[index & (index - 1)] + terms[lowest].0;
-        }
-        let mut scalars = [[0; MAX_INTEGER_LEN]; GROUP_LEN];
-        for (bytes, (_, scalar)) in scalars.iter_mut().zip(terms) {
-            *bytes = scalar_to_le_bytes(scalar);
-        }
-        let column = |bit: usize| {
-            scalars.iter().enumerate().fold(0, |index, (term, bytes)| {
-                index | usize::from((bytes[bit / 8] >> (bit % 8)) & 1) << term
-            })
-        };
-
+    /// For each window of `WINDOW` bits, from the most significant: `WINDOW`
+    /// doubles, then add the multiple of each element for its [`digit`], or
+    /// subtract it for a negative digit.
+    fn chain_sum<S: Suite>(terms: &[Term<S>]) -> S::Group {
+        let bit_len = terms
+            .iter()
+            .map(|term| bit_len(&term.scalar))
+            .max()
+            .unwrap_or(0);
         let mut sum = S::Group::identity();
-        let columns = (0..Scalar::<S>::NUM_BITS as usize).rev().map(column);
-        for index in columns.skip_while(|&index| index == 0) {
-            sum = sum.double();
-            if index != 0 {
-                sum += table[index];
+        for start in (0..bit_len + 1).step_by(WINDOW).rev() {
+            for _ in 0..WINDOW {
+                sum = sum.double();
+            }
+            for term in terms {
+                match digit(&term.scalar, bit_len, start, WINDOW) {
+                    0 => {}
+                    digit @ 1.. => sum += term.multiples[digit.unsigned_abs() - 1],
+                    digit => sum -= term.multiples[digit.unsigned_abs() - 1],
+                }
             }
         }
         sum
@@ -92,58 +153,101 @@ mod straus {
     mod tests {
         use super::*;
         use crate::testing::{TestSuite, ToyGroup};
+        use group::ff::Field;
 
-        fn check(terms: &[(ToyGroup, ToyGroup)]) {
+        /// Check the sum of `terms` with chains of `CHAIN` terms.
+        fn check<const CHAIN: usize>(terms: &[(ToyGroup, ToyGroup)]) {
             let expected: ToyGroup = terms
                 .iter()
                 .map(|(element, scalar)| *element * scalar)
                 .sum();
+            let mut chain: [Term<TestSuite>; CHAIN] = core::array::from_fn(|_| Term::empty());
             assert_eq!(
-                straus::<TestSuite>(terms.iter().copied()),
+                straus::<TestSuite>(terms.iter().copied(), &mut chain),
                 expected,
-                "{terms:?}"
+                "chains of {CHAIN}, {terms:?}"
             );
         }
 
-        /// Each group of terms is one pass, so the sum must be right for each
-        /// count: no term, a short group, a full group, and more groups. The
-        /// terms have the identity, zero, `p - 1` and large scalars.
+        fn terms<const COUNT: usize>() -> [(ToyGroup, ToyGroup); COUNT] {
+            let large = -ToyGroup::from(0x5eed).invert().unwrap();
+            core::array::from_fn(|index| {
+                let element = ToyGroup::from(index as u64 * 0x1234_5678_9abc + 1);
+                (element, large.pow_vartime([index as u64 + 1]))
+            })
+        }
+
+        /// Each chain of terms has its own doubles, so the sum must be right
+        /// for each count: no term, a short chain, a full chain, and more
+        /// chains. The terms have the identity, zero, `p - 1` and large
+        /// scalars.
         #[test]
         fn equals_the_sum_of_products() {
-            let large = -ToyGroup::from(0x5eed).invert().unwrap();
-            let terms: [(ToyGroup, ToyGroup); 9] = core::array::from_fn(|index| {
-                let element = ToyGroup::from(index as u64 * 0x1234_5678_9abc);
-                let scalar = large.pow_vartime([index as u64 + 1]);
-                (element, scalar)
-            });
+            let terms = terms::<9>();
             let mut special = terms;
             special[1].0 = ToyGroup::identity();
             special[2].1 = ToyGroup::ZERO;
             special[3].1 = -ToyGroup::ONE;
             for count in 0..=terms.len() {
-                check(&terms[..count]);
-                check(&special[..count]);
+                check::<1>(&terms[..count]);
+                check::<4>(&terms[..count]);
+                check::<4>(&special[..count]);
             }
         }
 
-        /// A pass skips the columns of bits that are zero in each scalar of its
-        /// group. The weights of a proof are short, so a pass often starts late,
-        /// and in one group the scalars have different lengths.
+        /// With `alloc`, all the terms of a sum are one chain.
+        #[test]
+        fn one_chain_of_many_terms() {
+            let mut terms = terms::<40>();
+            terms[1].0 = ToyGroup::identity();
+            terms[2].1 = ToyGroup::ZERO;
+            terms[3].1 = -ToyGroup::ONE;
+            for count in 0..=terms.len() {
+                check::<40>(&terms[..count]);
+            }
+        }
+
+        /// A chain starts at the top window of its longest scalar. The weights
+        /// of a proof are short, so a chain often starts late, and in one chain
+        /// the scalars have different lengths.
         #[test]
         fn short_scalars() {
             let element = |value: u64| ToyGroup::from(value * 0x9e37_79b9_7f4a);
-            check(&[(element(1), ToyGroup::ONE)]);
-            check(&[
-                (element(1), ToyGroup::ONE),
-                (element(2), ToyGroup::from(0xff)),
-            ]);
-            check(&[
+            let terms = [
                 (element(1), ToyGroup::from(3)),
                 (element(2), ToyGroup::from(1 << 40)),
                 (element(3), ToyGroup::from(5)),
                 (element(4), ToyGroup::ONE),
                 (element(5), ToyGroup::from(2)),
+            ];
+            check::<4>(&[(element(1), ToyGroup::ONE)]);
+            check::<4>(&[
+                (element(1), ToyGroup::ONE),
+                (element(2), ToyGroup::from(0xff)),
             ]);
+            check::<4>(&terms);
+            check::<5>(&terms);
+        }
+
+        /// Signed digits can be negative, and the window above the top bit of
+        /// a scalar can have a digit. Only some scalars show an error there:
+        /// each bit set up to the end of a window, only the top bit of a
+        /// window, and `p - 1`. Each gets a chain of its own, and all are one
+        /// chain.
+        #[test]
+        fn window_edges() {
+            let mut terms = terms::<25>();
+            let (pairs, _) = terms.as_chunks_mut::<2>();
+            for (count, [all_bits, top_bit]) in (1..=12).zip(pairs) {
+                let bits = count * WINDOW;
+                all_bits.1 = ToyGroup::from((1 << bits) - 1);
+                top_bit.1 = ToyGroup::from(1 << (bits - 1));
+            }
+            terms[24].1 = -ToyGroup::ONE;
+            for term in &terms {
+                check::<1>(core::slice::from_ref(term));
+            }
+            check::<25>(&terms);
         }
     }
 }
@@ -151,6 +255,7 @@ mod straus {
 /// Pippenger multi-scalar multiplication with buckets, for many terms.
 #[cfg(feature = "alloc")]
 mod pippenger {
+    use super::{bit_len, digit};
     use crate::common::scalar_to_le_bytes;
     use crate::{Scalar, Suite};
     use alloc::vec;
@@ -158,8 +263,9 @@ mod pippenger {
     use group::Group;
     use group::ff::{Field, PrimeField};
 
-    /// Number of terms from which [`pippenger`] is faster than Straus.
-    pub(super) const MIN_TERMS: usize = 32;
+    /// Number of terms from which [`pippenger`] is faster than Straus with one
+    /// chain: about 120 on Bandersnatch and 180 on Decaf448.
+    pub(super) const MIN_TERMS: usize = 128;
 
     /// `sum_i scalar_i * element_i`. Variable time: use it only for public
     /// values.
@@ -287,22 +393,6 @@ mod pippenger {
         (Scalar::<S>::NUM_BITS as usize + 1).div_ceil(window)
     }
 
-    /// The digit of the window of `window` bits at bit `start` of the
-    /// little-endian integer `bytes` of `bit_len` bits: `v + b - 2^w * t`,
-    /// with `v` the bits of the window, `t` its top bit and `b` the bit below
-    /// it, so it is in `[-2^(w-1), 2^(w-1)]`. The `b` of each window adds back
-    /// the `2^w * t` of the window below, and the window above the top bit
-    /// adds back the last one.
-    fn digit(bytes: &[u8], bit_len: usize, start: usize, window: usize) -> isize {
-        let bit = |index: usize| match index < bit_len {
-            true => isize::from((bytes[index / 8] >> (index % 8)) & 1),
-            false => 0,
-        };
-        let value = (0..window).fold(0, |value, offset| value | bit(start + offset) << offset);
-        let below = start.checked_sub(1).map_or(0, bit);
-        value + below - ((value >> (window - 1)) << window)
-    }
-
     /// Add `element` to the bucket of `digit`, or subtract it for a negative
     /// digit.
     fn add_to_bucket<G: Group>(buckets: &mut [G], digit: isize, element: &G) {
@@ -322,15 +412,6 @@ mod pippenger {
             sum += running;
         }
         sum
-    }
-
-    /// Number of bits of the little-endian integer `bytes`, without the leading
-    /// zeros.
-    fn bit_len(bytes: &[u8]) -> usize {
-        bytes
-            .iter()
-            .rposition(|&byte| byte != 0)
-            .map_or(0, |top| 8 * top + 8 - bytes[top].leading_zeros() as usize)
     }
 
     #[cfg(test)]
