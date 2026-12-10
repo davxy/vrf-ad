@@ -1,6 +1,8 @@
 //! Multi-scalar multiplication: Straus for few terms and, with `alloc`,
-//! Pippenger for many terms.
+//! Pippenger for many terms, also with tables of fixed elements.
 
+#[cfg(feature = "alloc")]
+pub(crate) use self::pippenger::Tables;
 #[cfg(feature = "alloc")]
 use self::pippenger::{MIN_TERMS, pippenger};
 use self::straus::straus;
@@ -154,6 +156,7 @@ mod pippenger {
     use alloc::vec;
     use alloc::vec::Vec;
     use group::Group;
+    use group::ff::{Field, PrimeField};
 
     /// Number of terms from which [`pippenger`] is faster than Straus.
     pub(super) const MIN_TERMS: usize = 32;
@@ -170,14 +173,7 @@ mod pippenger {
     }
 
     /// For each window of bits, from the most significant: add each element to
-    /// the bucket of its digit, or subtract it for a negative digit, then add
-    /// `|digit| * bucket` for each bucket.
-    ///
-    /// The digit of a window is `v + b - 2^w * t`, with `v` the bits of the
-    /// window, `t` its top bit and `b` the bit below it, so it is in
-    /// `[-2^(w-1), 2^(w-1)]`. The `b` of each window adds back the `2^w * t` of
-    /// the window below, and the window above the top bit adds back the last
-    /// one.
+    /// the bucket of its [`digit`], then the [`weighted_sum`] of the buckets.
     fn with_window<S: Suite>(terms: &[(S::Group, Scalar<S>)], window: usize) -> S::Group {
         let scalars: Vec<_> = terms
             .iter()
@@ -188,18 +184,6 @@ mod pippenger {
             .map(|bytes| bit_len(bytes))
             .max()
             .unwrap_or(0);
-        let bit = |bytes: &[u8], index: usize| match index < bit_len {
-            true => isize::from((bytes[index / 8] >> (index % 8)) & 1),
-            false => 0,
-        };
-        let digit = |bytes: &[u8], start: usize| {
-            let value = (0..window).fold(0, |value, offset| {
-                value | bit(bytes, start + offset) << offset
-            });
-            let below = start.checked_sub(1).map_or(0, |index| bit(bytes, index));
-            value + below - ((value >> (window - 1)) << window)
-        };
-
         let mut buckets = vec![S::Group::identity(); 1 << (window - 1)];
         let mut sum = S::Group::identity();
         for start in (0..bit_len + 1).step_by(window).rev() {
@@ -208,17 +192,134 @@ mod pippenger {
             }
             buckets.fill(S::Group::identity());
             for ((element, _), bytes) in terms.iter().zip(&scalars) {
-                match digit(bytes, start) {
-                    0 => {}
-                    digit @ 1.. => buckets[digit.unsigned_abs() - 1] += element,
-                    digit => buckets[digit.unsigned_abs() - 1] -= element,
+                add_to_bucket(&mut buckets, digit(bytes, bit_len, start, window), element);
+            }
+            sum += weighted_sum(&buckets);
+        }
+        sum
+    }
+
+    /// Multiples `2^(w i) * P` of fixed elements `P`, one for each window `i`
+    /// of `w` bits of a scalar, so that a sum of these elements needs no
+    /// doubles.
+    #[derive(Clone)]
+    pub(crate) struct Tables<S: Suite> {
+        window: usize,
+        /// The multiples of each element, one element after the other.
+        multiples: Vec<S::Group>,
+    }
+
+    impl<S: Suite> Tables<S> {
+        /// Tables with windows of `log2(n) + 2` bits for `n` elements: the
+        /// `2^w` additions of the buckets are then a small part of the sum.
+        pub(crate) fn new(elements: &[S::Group]) -> Self {
+            let window = elements.len().checked_ilog2().unwrap_or(0) as usize + 2;
+            Self::with_window(elements, window)
+        }
+
+        fn with_window(elements: &[S::Group], window: usize) -> Self {
+            let count = window_count::<S>(window);
+            let mut multiples = Vec::with_capacity(elements.len() * count);
+            for element in elements {
+                let mut multiple = *element;
+                multiples.push(multiple);
+                for _ in 1..count {
+                    for _ in 0..window {
+                        multiple = multiple.double();
+                    }
+                    multiples.push(multiple);
                 }
             }
-            let mut running = S::Group::identity();
-            for bucket in buckets.iter().rev() {
-                running += bucket;
-                sum += running;
+            Self { window, multiples }
+        }
+
+        /// `sum_k scalars[k] * P_k`. Variable time: use it only for public
+        /// values.
+        ///
+        /// With few non-zero scalars, the `2^w` additions of the buckets cost
+        /// more than the doubles of [`super::linear_combination`], which then
+        /// makes the sum. The limit comes from timings of Bandersnatch and
+        /// Decaf448.
+        pub(crate) fn linear_combination(
+            &self,
+            scalars: impl IntoIterator<Item = Scalar<S>>,
+        ) -> S::Group {
+            let count = window_count::<S>(self.window);
+            let terms: Vec<_> = self
+                .multiples
+                .chunks_exact(count)
+                .zip(scalars)
+                .filter(|(_, scalar)| !scalar.is_zero_vartime())
+                .collect();
+            if 2 * terms.len() * count < 1 << self.window {
+                let terms = terms.into_iter();
+                return super::linear_combination::<S>(
+                    terms.map(|(multiples, scalar)| (multiples[0], scalar)),
+                );
             }
+            self.with_buckets(terms)
+        }
+
+        /// Each term has the multiples of its element. Add the multiple of
+        /// each window to the bucket of its [`digit`], then the
+        /// [`weighted_sum`] of the buckets.
+        fn with_buckets<'a>(
+            &self,
+            terms: impl IntoIterator<Item = (&'a [S::Group], Scalar<S>)>,
+        ) -> S::Group {
+            let mut buckets = vec![S::Group::identity(); 1 << (self.window - 1)];
+            for (multiples, scalar) in terms {
+                let bytes = scalar_to_le_bytes(&scalar);
+                let bit_len = bit_len(&bytes);
+                let starts = (0..=bit_len).step_by(self.window);
+                for (start, multiple) in starts.zip(multiples) {
+                    let digit = digit(&bytes, bit_len, start, self.window);
+                    add_to_bucket(&mut buckets, digit, multiple);
+                }
+            }
+            weighted_sum(&buckets)
+        }
+    }
+
+    /// Number of signed digits of `window` bits of a scalar: the window above
+    /// the top bit can have a digit.
+    fn window_count<S: Suite>(window: usize) -> usize {
+        (Scalar::<S>::NUM_BITS as usize + 1).div_ceil(window)
+    }
+
+    /// The digit of the window of `window` bits at bit `start` of the
+    /// little-endian integer `bytes` of `bit_len` bits: `v + b - 2^w * t`,
+    /// with `v` the bits of the window, `t` its top bit and `b` the bit below
+    /// it, so it is in `[-2^(w-1), 2^(w-1)]`. The `b` of each window adds back
+    /// the `2^w * t` of the window below, and the window above the top bit
+    /// adds back the last one.
+    fn digit(bytes: &[u8], bit_len: usize, start: usize, window: usize) -> isize {
+        let bit = |index: usize| match index < bit_len {
+            true => isize::from((bytes[index / 8] >> (index % 8)) & 1),
+            false => 0,
+        };
+        let value = (0..window).fold(0, |value, offset| value | bit(start + offset) << offset);
+        let below = start.checked_sub(1).map_or(0, bit);
+        value + below - ((value >> (window - 1)) << window)
+    }
+
+    /// Add `element` to the bucket of `digit`, or subtract it for a negative
+    /// digit.
+    fn add_to_bucket<G: Group>(buckets: &mut [G], digit: isize, element: &G) {
+        match digit {
+            0 => {}
+            1.. => buckets[digit.unsigned_abs() - 1] += element,
+            _ => buckets[digit.unsigned_abs() - 1] -= element,
+        }
+    }
+
+    /// `sum_d d * buckets[d - 1]`, with a running sum from the last bucket.
+    fn weighted_sum<G: Group>(buckets: &[G]) -> G {
+        let mut running = G::identity();
+        let mut sum = G::identity();
+        for bucket in buckets.iter().rev() {
+            running += bucket;
+            sum += running;
         }
         sum
     }
@@ -321,6 +422,85 @@ mod pippenger {
                     check(core::slice::from_ref(term), window);
                 }
                 check(&terms, window);
+            }
+        }
+
+        /// Check the sum of `terms` with the tables of their elements: with the
+        /// buckets alone, and with the choice of `linear_combination`.
+        fn check_tables(terms: &[(ToyGroup, ToyGroup)], window: usize) {
+            let count = terms.len();
+            let elements: Vec<_> = terms.iter().map(|(element, _)| *element).collect();
+            let scalars = terms.iter().map(|(_, scalar)| *scalar);
+            let tables = Tables::<TestSuite>::with_window(&elements, window);
+            let multiples = tables
+                .multiples
+                .chunks_exact(window_count::<TestSuite>(window));
+            let expected = sum_of_products(terms);
+            assert_eq!(
+                tables.with_buckets(multiples.zip(scalars.clone())),
+                expected,
+                "buckets, {count} terms, window {window}"
+            );
+            assert_eq!(
+                tables.linear_combination(scalars),
+                expected,
+                "{count} terms, window {window}"
+            );
+        }
+
+        /// The tables hold one multiple of each element for each window, and
+        /// the last window can pass the top bit. With few non-zero scalars,
+        /// `linear_combination` does not use the buckets, and the counts are
+        /// on both sides of that limit.
+        #[test]
+        fn tables_equal_the_sum_of_products() {
+            for count in 0..=40 {
+                let mut terms = terms(count);
+                if count > 3 {
+                    terms[1].0 = ToyGroup::identity();
+                    terms[2].1 = ToyGroup::ZERO;
+                    terms[3].1 = -ToyGroup::ONE;
+                }
+                for window in 1..=8 {
+                    check_tables(&terms, window);
+                }
+            }
+        }
+
+        /// The tables use the signed digits of `with_window`, and each scalar
+        /// has its own number of windows. The scalars that show an error in
+        /// the digits must also give the sum with the tables, alone and
+        /// together.
+        #[test]
+        fn tables_window_edges() {
+            for window in 1..=8 {
+                let edges = (1..=60 / window).flat_map(|count| {
+                    let bits = count * window;
+                    [(1 << bits) - 1, 1 << (bits - 1)]
+                });
+                let scalars: Vec<_> = edges.map(ToyGroup::from).chain([-ToyGroup::ONE]).collect();
+                let elements = terms(scalars.len()).into_iter().map(|(element, _)| element);
+                let terms: Vec<_> = elements.zip(scalars).collect();
+                for term in &terms {
+                    check_tables(core::slice::from_ref(term), window);
+                }
+                check_tables(&terms, window);
+            }
+        }
+
+        /// The window of the tables comes from the number of elements, so
+        /// each number must give a valid window, also 0 and 1.
+        #[test]
+        fn tables_window_from_the_count() {
+            for count in [0, 1, 2, 100, 1000] {
+                let terms = terms(count);
+                let elements: Vec<_> = terms.iter().map(|(element, _)| *element).collect();
+                let scalars = terms.iter().map(|(_, scalar)| *scalar);
+                assert_eq!(
+                    Tables::<TestSuite>::new(&elements).linear_combination(scalars),
+                    sum_of_products(&terms),
+                    "{count} terms"
+                );
             }
         }
 

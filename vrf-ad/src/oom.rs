@@ -4,7 +4,7 @@
 //! verifier reads each key of the ring.
 
 use crate::common::{Tag, Transcript, challenge, nonce, scalar_from_le_bytes, short_scalars};
-use crate::msm::linear_combination;
+use crate::msm::{Tables, linear_combination};
 use crate::pedersen::{decode_element, decode_scalar, element_len, scalar_len};
 use crate::ring::{BatchItem, MembershipProof};
 use crate::{Element, Error, PublicKey, Scalar, SecretScalar, Suite};
@@ -34,6 +34,9 @@ pub struct Ring<S: Suite> {
     /// call, and one ring serves many proofs.
     blinding_base: S::Group,
     padding: S::Group,
+    /// Multiples of each key, of the padding and of `B`, after
+    /// [`Self::with_tables`].
+    tables: Option<Tables<S>>,
     /// `SUITE_ID || Tag::RingProof || n || Y_0 .. Y_{n-1}`.
     transcript: Transcript<S>,
 }
@@ -58,8 +61,22 @@ impl<S: Suite> Ring<S> {
             bases: (0..BASE * digits).map(base::<S>).collect(),
             blinding_base: S::blinding_base(),
             padding: S::padding(),
+            tables: None,
             transcript,
         })
+    }
+
+    /// Add tables of multiples of the keys, of the padding and of `B`. The
+    /// tables hold `(n + 2) * ceil((NUM_BITS + 1) / w)` elements, with `w =
+    /// floor(log2(n + 2)) + 2`, and they cost about `(n + 2) * NUM_BITS`
+    /// doubles. For 1024 Decaf448 keys: 8.7 MB and 0.33 s, then 35 % less
+    /// time for `prove` and 31 % for `verify`. `verify_batch` saves about
+    /// the time that `verify` saves, for each ring. [`Clone`] copies the
+    /// tables.
+    pub fn with_tables(mut self) -> Self {
+        let elements: Vec<_> = self.key_elements().collect();
+        self.tables = Some(Tables::new(&elements));
+        self
     }
 
     fn digits(&self) -> usize {
@@ -84,25 +101,37 @@ impl<S: Suite> Ring<S> {
         value_terms.chain([(self.blinding_base, nonce)])
     }
 
-    /// Each key, and the padding if a slot `k >= n` has a value, with the
-    /// sum of the values of its slots.
-    fn key_terms(
+    /// Each key, the padding and `B`.
+    fn key_elements(&self) -> impl Iterator<Item = S::Group> {
+        let others = [self.padding, self.blinding_base];
+        self.keys.iter().copied().chain(others)
+    }
+
+    /// `sum_k slot_values[k] * Y_k + blinding * B + sum(terms)`, with the
+    /// padding as `Y_k` for each slot `k >= n`.
+    fn key_combination(
         &self,
         slot_values: impl IntoIterator<Item = Scalar<S>>,
-    ) -> Vec<(S::Group, Scalar<S>)> {
+        blinding: Scalar<S>,
+        terms: impl IntoIterator<Item = (S::Group, Scalar<S>)>,
+    ) -> S::Group {
         let len = self.keys.len();
-        let mut terms: Vec<_> = self
-            .keys
-            .iter()
-            .map(|key| (*key, Scalar::<S>::ZERO))
-            .collect();
+        let mut scalars = vec![Scalar::<S>::ZERO; len + 2];
         for (slot, value) in slot_values.into_iter().enumerate() {
-            if slot == len {
-                terms.push((self.padding, Scalar::<S>::ZERO));
-            }
-            terms[slot.min(len)].1 += value;
+            scalars[slot.min(len)] += value;
         }
-        terms
+        scalars[len + 1] = blinding;
+        match &self.tables {
+            Some(tables) => tables.linear_combination(scalars) + linear_combination::<S>(terms),
+            None => {
+                // The degree of `p_k` is the number of digits that `k` shares
+                // with the index, so most sums of a high degree in `prove` are
+                // zero.
+                let key_terms = self.key_elements().zip(scalars);
+                let key_terms = key_terms.filter(|(_, scalar)| !scalar.is_zero_vartime());
+                linear_combination::<S>(key_terms.chain(terms))
+            }
+        }
     }
 }
 
@@ -420,14 +449,8 @@ impl<S: Suite> Proof<S> {
         let polynomials = slot_polynomials::<S>(index, &nonces.masks);
         let coefficient = |(degree, nonce): (usize, &Scalar<S>)| {
             let slot_values = polynomials.chunks_exact(digits + 1);
-            let key_terms = ring.key_terms(slot_values.map(|polynomial| polynomial[degree]));
-            // The degree of `p_k` is the number of digits that `k` shares
-            // with the index, so most sums of a high degree are zero.
-            let key_terms = key_terms
-                .into_iter()
-                .filter(|(_, sum)| !sum.is_zero_vartime());
-            let key_terms = key_terms.map(|(key, sum)| (key, -sum));
-            linear_combination::<S>(key_terms.chain([(ring.blinding_base, *nonce)]))
+            let slot_values = slot_values.map(|polynomial| -polynomial[degree]);
+            ring.key_combination(slot_values, *nonce, [])
         };
         let coefficients: Vec<_> = nonces
             .coefficients
@@ -524,7 +547,7 @@ fn verify_ring_batch<S: Suite>(
         blinding_base_scalar += masks_weight * proof.masks_opening
             + squares_weight * proof.squares_opening
             - key_weight * proof.key_opening;
-        let slot_products = slot_products::<S>(&rows, key_weight);
+        let slot_products = slot_products::<S>(&rows, -key_weight);
         for (scalar, product) in slot_scalars.iter_mut().zip(slot_products) {
             *scalar += product;
         }
@@ -544,12 +567,14 @@ fn verify_ring_batch<S: Suite>(
         );
     }
 
-    let key_terms = ring.key_terms(slot_scalars);
     let terms = ring
-        .commitment_terms(base_scalars, blinding_base_scalar)
-        .chain(key_terms.into_iter().map(|(key, sum)| (key, -sum)))
+        .bases
+        .iter()
+        .copied()
+        .zip(base_scalars)
         .chain(item_terms);
-    if !bool::from(linear_combination::<S>(terms).is_identity()) {
+    let sum = ring.key_combination(slot_scalars, blinding_base_scalar, terms);
+    if !bool::from(sum.is_identity()) {
         return Err(Error::VerificationFailure);
     }
     Ok(())
@@ -641,22 +666,14 @@ mod tests {
             c: Scalar<S>,
             rows: &[Row<S>],
         ) -> bool {
-            let slot_products = slot_products::<S>(rows, Scalar::<S>::ONE);
-            let key_terms = ring.key_terms(slot_products);
+            let slot_values = slot_products::<S>(rows, -Scalar::<S>::ONE);
             let powers = powers::<S>(c, rows.len() + 1);
             let coefficient_terms = self.coefficients.iter().zip(&powers);
-            let terms = key_terms
-                .into_iter()
-                .map(|(key, sum)| (key, -sum))
-                .chain(
-                    coefficient_terms
-                        .map(|(coefficient, power)| (coefficient.into_item(), -*power)),
-                )
-                .chain([
-                    (key_commitment.into_item(), powers[rows.len()]),
-                    (ring.blinding_base, -self.key_opening),
-                ]);
-            linear_combination::<S>(terms).is_identity().into()
+            let terms = coefficient_terms
+                .map(|(coefficient, power)| (coefficient.into_item(), -*power))
+                .chain([(key_commitment.into_item(), powers[rows.len()])]);
+            let sum = ring.key_combination(slot_values, -self.key_opening, terms);
+            sum.is_identity().into()
         }
     }
 
@@ -983,6 +1000,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The tables give the same sums, so a ring with tables must give the
+    /// same proof as the ring without, for each index of rings with and
+    /// without free slots, and it must verify the proof.
+    #[test]
+    fn tables_give_the_same_proofs() {
+        for len in 1..=17 {
+            let ring = ring(len);
+            let with_tables = ring.clone().with_tables();
+            for index in 0..len {
+                let blinding = blinding(1000 * len as u64 + index as u64);
+                let proof = prove_index(&with_tables, index, &blinding);
+                assert_eq!(
+                    proof,
+                    prove_index(&ring, index, &blinding),
+                    "{len} keys, index {index}"
+                );
+                let key_commitment = commitment_of(&ring, index, &blinding);
+                assert_eq!(
+                    proof.verify(&with_tables, key_commitment),
+                    Ok(()),
+                    "{len} keys, index {index}"
+                );
+            }
+        }
+    }
+
+    /// With tables, `verify` reads the keys, the padding and `B` from them.
+    /// It must still reject each forgery: another opening of `Yb` (another
+    /// blinding factor, another key, the padding of a free slot), and the
+    /// blend of two keys.
+    #[test]
+    fn forgeries_fail_with_tables() {
+        let ring = ring(6).with_tables();
+        let key_commitment = commitment_of(&ring, 5, &blinding(77));
+        for (index, blinding) in [(5, blinding(78)), (2, blinding(77)), (6, blinding(77))] {
+            let proof = Membership::prove_for(&ring, index, &blinding, key_commitment);
+            assert_eq!(
+                proof.verify(&ring, key_commitment),
+                Err(Error::VerificationFailure),
+                "index {index}"
+            );
+        }
+
+        let blinding = blinding(77);
+        let half = ToyGroup::from(2).invert().unwrap();
+        let key_commitment = Element::new(
+            (ring.keys[0] + ring.keys[1]) * half + blinding.mul_element(ring.blinding_base),
+        );
+        assert_eq!(
+            affine_forgery(&ring, &blinding, key_commitment).verify(&ring, key_commitment),
+            Err(Error::VerificationFailure)
+        );
     }
 
     /// `prove` shares the work between the slots, and it leaves `Yb` out of
@@ -1844,6 +1915,38 @@ mod tests {
                 Err(Error::VerificationFailure),
                 "position {position}"
             );
+        }
+    }
+
+    /// A batch can hold rings with and without tables, also two rings of the
+    /// same keys. One bad proof must fail it at each position, in each kind
+    /// of ring: another opening of `Yb`, and a key that is not in the ring.
+    #[test]
+    fn batches_with_tables_verify() {
+        let rings = [
+            ring(3).with_tables(),
+            ring(6),
+            ring(17).with_tables(),
+            ring(6).with_tables(),
+        ];
+        let honest = mixed_items(&rings);
+        assert_eq!(verify_batch(&honest), Ok(()));
+        for position in 0..honest.len() {
+            let ring = &rings[position % rings.len()];
+            let mut other_opening = honest[position].clone();
+            other_opening.membership.key_opening += ToyGroup::ONE;
+            let other_key = item_with(ring, &secret(20), |blinding, key_commitment| {
+                Membership::prove_for(ring, 0, blinding, key_commitment)
+            });
+            for (name, bad_item) in [("opening", other_opening), ("key", other_key)] {
+                let mut items = honest.clone();
+                items[position] = bad_item;
+                assert_eq!(
+                    verify_batch(&items),
+                    Err(Error::VerificationFailure),
+                    "{name}, position {position}"
+                );
+            }
         }
     }
 
