@@ -1,7 +1,7 @@
 # Benchmark Baseline
 
-Date: 2026-12-08, working tree after `bc7acba`, with `Element` in the keys, pairs and proofs
-Features: `bandersnatch`, `decaf448`
+Date: 2026-12-10, working tree after `2d90754`, with signed digits in Pippenger (`PERFS.md` item 1)
+Suite crates: `vrf-ad-bandersnatch`, `vrf-ad-decaf448`
 Backends: arkworks 0.6 (no `asm`), `ed448-goldilocks` 0.14.0-pre.15
 Criterion: 0.8.2, `--quick` mode. Each value is the median of five runs.
 
@@ -20,9 +20,9 @@ cargo bench --all-features --bench common --bench tiny --bench pedersen --bench 
 
 | Benchmark     | Bandersnatch-SHA512-ELL2-v1 | Decaf448-SHAKE256-v1 |
 |:--------------|----------------------------:|---------------------:|
-| vrf_output    |                    82.26 us |             721.4 us |
-| hash_to_group |                    76.10 us |             118.1 us |
-| output_hash   |                    505.1 ns |             377.2 ns |
+| vrf_output    |                    81.21 us |             735.2 us |
+| hash_to_group |                    78.10 us |             122.4 us |
+| output_hash   |                    535.3 ns |             383.4 ns |
 
 `hash_to_group` is `Input::new`, and `vrf_output` is `SecretKey::output`. Each encodes its
 result one time. `output_hash` and the proofs read these bytes.
@@ -33,8 +33,8 @@ One I/O pair.
 
 | Benchmark   | Bandersnatch-SHA512-ELL2-v1 | Decaf448-SHAKE256-v1 |
 |:------------|----------------------------:|---------------------:|
-| tiny_prove  |                    132.4 us |             1.032 ms |
-| tiny_verify |                    115.3 us |             755.8 us |
+| tiny_prove  |                    134.7 us |             1.023 ms |
+| tiny_verify |                    121.0 us |             758.2 us |
 
 ## Pedersen VRF Operations (`pedersen.rs`)
 
@@ -42,8 +42,8 @@ One I/O pair.
 
 | Benchmark       | Bandersnatch-SHA512-ELL2-v1 | Decaf448-SHAKE256-v1 |
 |:----------------|----------------------------:|---------------------:|
-| pedersen_prove  |                    376.4 us |             2.932 ms |
-| pedersen_verify |                    213.1 us |             1.464 ms |
+| pedersen_prove  |                    387.7 us |             3.016 ms |
+| pedersen_verify |                    226.2 us |             1.476 ms |
 
 A batch of N proofs, each with one I/O pair, its own input and its own `ad`. `prepare` is
 `BatchItem::new` for each proof, and `verify` is `verify_batch`. With one pair, a batch encodes
@@ -51,15 +51,15 @@ no element.
 
 |   N | Bandersnatch prepare | Bandersnatch verify | Decaf448 prepare | Decaf448 verify |
 |----:|---------------------:|--------------------:|-----------------:|----------------:|
-|   1 |             977.3 ns |            229.7 us |         3.304 us |        1.454 ms |
-|   2 |             1.980 us |            356.1 us |         6.598 us |        2.144 ms |
-|   4 |             3.975 us |            698.2 us |         13.46 us |        4.037 ms |
-|   8 |             8.057 us |            1.021 ms |         26.51 us |        5.752 ms |
-|  16 |             15.66 us |            1.588 ms |         53.60 us |        8.902 ms |
-|  32 |             32.51 us |            2.576 ms |         107.2 us |        14.42 ms |
-|  64 |             65.00 us |            4.425 ms |         206.8 us |        24.55 ms |
-| 128 |             128.5 us |            7.385 ms |         442.1 us |        41.06 ms |
-| 256 |             253.7 us |            13.05 ms |         973.0 us |        71.78 ms |
+|   1 |             1.037 us |            235.3 us |         3.372 us |        1.435 ms |
+|   2 |             2.065 us |            375.3 us |         6.704 us |        2.148 ms |
+|   4 |             4.099 us |            743.0 us |         13.33 us |        4.122 ms |
+|   8 |             8.165 us |            940.5 us |         26.60 us |        5.208 ms |
+|  16 |             16.33 us |            1.450 ms |         52.53 us |        7.903 ms |
+|  32 |             32.37 us |            2.326 ms |         106.1 us |        12.65 ms |
+|  64 |             64.99 us |            3.832 ms |         212.6 us |        20.18 ms |
+| 128 |             130.0 us |            6.771 ms |         394.9 us |        33.77 ms |
+| 256 |             262.3 us |            12.17 ms |         847.0 us |        60.55 ms |
 
 ## Ring VRF Operations (`ring.rs`)
 
@@ -68,23 +68,23 @@ the ones of `ring::Proof` with `oom::Proof`. The prover has the key `Keys / 2`.
 
 | Keys | Bandersnatch new | Bandersnatch prove | Bandersnatch verify | Decaf448 new | Decaf448 prove | Decaf448 verify |
 |-----:|-----------------:|-------------------:|--------------------:|-------------:|---------------:|----------------:|
-|   16 |         702.4 us |           2.301 ms |            1.459 ms |     746.0 us |       14.45 ms |        8.367 ms |
-|   64 |         1.062 ms |           4.726 ms |            2.664 ms |     1.067 ms |       29.00 ms |        14.80 ms |
-|  256 |         1.416 ms |           11.46 ms |            5.572 ms |     1.425 ms |       68.27 ms |        29.80 ms |
-| 1024 |         1.805 ms |           32.62 ms |            13.58 ms |     1.904 ms |       189.4 ms |        79.08 ms |
-| 4096 |         2.324 ms |           109.5 ms |            41.22 ms |     2.687 ms |       618.8 ms |        227.3 ms |
+|   16 |         749.4 us |           2.541 ms |            1.561 ms |     829.9 us |       15.17 ms |        9.152 ms |
+|   64 |         1.135 ms |           4.899 ms |            2.662 ms |     1.166 ms |       27.85 ms |        14.84 ms |
+|  256 |         1.532 ms |           11.13 ms |            5.215 ms |     1.531 ms |       61.69 ms |        28.91 ms |
+| 1024 |         1.949 ms |           31.70 ms |            12.92 ms |     1.971 ms |       172.9 ms |        67.99 ms |
+| 4096 |         2.524 ms |           105.5 ms |            36.59 ms |     2.771 ms |       563.2 ms |        208.1 ms |
 
 A batch of N proofs on one ring of 1024 keys, each with one I/O pair, its own key, its own input
 and its own `ad`. `prepare` is `BatchItem::new` for each proof, and `verify` is `verify_batch`.
 
 |   N | Bandersnatch prepare | Bandersnatch verify | Decaf448 prepare | Decaf448 verify |
 |----:|---------------------:|--------------------:|-----------------:|----------------:|
-|   1 |             1.173 us |            13.50 ms |         3.337 us |        68.77 ms |
-|   2 |             2.330 us |            12.84 ms |         6.519 us |        70.19 ms |
-|   4 |             4.571 us |            13.09 ms |         13.13 us |        74.70 ms |
-|   8 |             8.693 us |            14.13 ms |         26.05 us |        80.31 ms |
-|  16 |             17.63 us |            15.69 ms |         51.99 us |        91.31 ms |
-|  32 |             35.73 us |            18.42 ms |         105.2 us |        112.5 ms |
-|  64 |             72.13 us |            24.26 ms |         212.4 us |        155.3 ms |
-| 128 |             146.0 us |            36.56 ms |         426.4 us |        241.1 ms |
-| 256 |             293.4 us |            61.32 ms |         852.8 us |        400.2 ms |
+|   1 |             1.183 us |            11.78 ms |         3.544 us |        64.13 ms |
+|   2 |             2.331 us |            11.09 ms |         6.745 us |        65.40 ms |
+|   4 |             4.727 us |            11.63 ms |         13.62 us |        70.12 ms |
+|   8 |             9.464 us |            13.46 ms |         26.92 us |        70.70 ms |
+|  16 |             19.15 us |            14.87 ms |         54.37 us |        85.88 ms |
+|  32 |             38.47 us |            18.17 ms |         108.9 us |        102.0 ms |
+|  64 |             76.02 us |            23.77 ms |         236.2 us |        147.1 ms |
+| 128 |             146.8 us |            35.20 ms |         465.2 us |        215.1 ms |
+| 256 |             305.9 us |            56.55 ms |         951.9 us |        386.0 ms |

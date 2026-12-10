@@ -170,7 +170,14 @@ mod pippenger {
     }
 
     /// For each window of bits, from the most significant: add each element to
-    /// the bucket of its digit, then add `digit * bucket` for each bucket.
+    /// the bucket of its digit, or subtract it for a negative digit, then add
+    /// `|digit| * bucket` for each bucket.
+    ///
+    /// The digit of a window is `v + b - 2^w * t`, with `v` the bits of the
+    /// window, `t` its top bit and `b` the bit below it, so it is in
+    /// `[-2^(w-1), 2^(w-1)]`. The `b` of each window adds back the `2^w * t` of
+    /// the window below, and the window above the top bit adds back the last
+    /// one.
     fn with_window<S: Suite>(terms: &[(S::Group, Scalar<S>)], window: usize) -> S::Group {
         let scalars: Vec<_> = terms
             .iter()
@@ -181,23 +188,30 @@ mod pippenger {
             .map(|bytes| bit_len(bytes))
             .max()
             .unwrap_or(0);
+        let bit = |bytes: &[u8], index: usize| match index < bit_len {
+            true => isize::from((bytes[index / 8] >> (index % 8)) & 1),
+            false => 0,
+        };
         let digit = |bytes: &[u8], start: usize| {
-            (start..bit_len.min(start + window)).fold(0, |digit, bit| {
-                digit | usize::from((bytes[bit / 8] >> (bit % 8)) & 1) << (bit - start)
-            })
+            let value = (0..window).fold(0, |value, offset| {
+                value | bit(bytes, start + offset) << offset
+            });
+            let below = start.checked_sub(1).map_or(0, |index| bit(bytes, index));
+            value + below - ((value >> (window - 1)) << window)
         };
 
-        let mut buckets = vec![S::Group::identity(); (1 << window) - 1];
+        let mut buckets = vec![S::Group::identity(); 1 << (window - 1)];
         let mut sum = S::Group::identity();
-        for start in (0..bit_len).step_by(window).rev() {
+        for start in (0..bit_len + 1).step_by(window).rev() {
             for _ in 0..window {
                 sum = sum.double();
             }
             buckets.fill(S::Group::identity());
             for ((element, _), bytes) in terms.iter().zip(&scalars) {
-                let digit = digit(bytes, start);
-                if digit != 0 {
-                    buckets[digit - 1] += element;
+                match digit(bytes, start) {
+                    0 => {}
+                    digit @ 1.. => buckets[digit.unsigned_abs() - 1] += element,
+                    digit => buckets[digit.unsigned_abs() - 1] -= element,
                 }
             }
             let mut running = S::Group::identity();
@@ -284,6 +298,28 @@ mod pippenger {
             }
             terms[7].1 = ToyGroup::from(1 << 40);
             for window in 1..=8 {
+                check(&terms, window);
+            }
+        }
+
+        /// Signed digits can be negative, and the top window of a scalar can
+        /// give one more digit. Only some scalars show an error there: each bit
+        /// set up to the end of a window, only the top bit of a window, and `p -
+        /// 1`. The window count comes from the longest scalar of a sum, so each
+        /// scalar also gets a sum of its own.
+        #[test]
+        fn window_edges() {
+            for window in 1..=8 {
+                let edges = (1..=60 / window).flat_map(|count| {
+                    let bits = count * window;
+                    [(1 << bits) - 1, 1 << (bits - 1)]
+                });
+                let scalars: Vec<_> = edges.map(ToyGroup::from).chain([-ToyGroup::ONE]).collect();
+                let elements = terms(scalars.len()).into_iter().map(|(element, _)| element);
+                let terms: Vec<_> = elements.zip(scalars).collect();
+                for term in &terms {
+                    check(core::slice::from_ref(term), window);
+                }
                 check(&terms, window);
             }
         }
