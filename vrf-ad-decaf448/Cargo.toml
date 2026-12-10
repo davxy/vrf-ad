@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-# Pre-release, so the version is exact: a later pre-release can change the API.
-ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false }
+# Pre-release, so the version is exact: a later pre-release can change the API. The fork has
+# the Solinas field (https://github.com/davxy/elliptic-curves/pull/1), until a release has it.
+ed448-goldilocks = { git = "https://github.com/davxy/elliptic-curves", rev = "82352abb30c0c2bafbce5aad55884d918398d082", version = "=0.14.0-pre.15", default-features = false }
 group ={ version = "0.14", default-features = false }
 shake = { version = "0.1", default-features = false }
 vrf-ad = { version = "0.1.0", path = "../vrf-ad" }
