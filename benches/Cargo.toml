@@ -22,6 +22,11 @@ path = "tiny.rs"
 harness = false
 
 [[bench]]
+name = "thin"
+path = "thin.rs"
+harness = false
+
+[[bench]]
 name = "pedersen"
 path = "pedersen.rs"
 harness = false

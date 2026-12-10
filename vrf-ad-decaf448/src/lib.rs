@@ -47,7 +47,7 @@ mod tests {
     use group::ff::PrimeField;
     use group::{Group, GroupEncoding};
     use vrf_ad::tiny::Proof;
-    use vrf_ad::{Input, SecretKey};
+    use vrf_ad::{Input, SecretKey, thin};
 
     vrf_ad::suite_tests!(Decaf448Shake256);
 
@@ -114,6 +114,20 @@ mod tests {
         let mut bytes = [0; 84];
         proof.encode(&mut bytes).unwrap();
         assert_eq!(Proof::decode(&bytes), Ok(proof));
+    }
+
+    /// No other test runs Thin VRF on this group. The encoding is part of the
+    /// protocol: an element, then a scalar, each of 56 bytes.
+    #[test]
+    fn thin_proof_round_trip() {
+        let key = SecretKey::<Decaf448Shake256>::from_seed([1; 32]);
+        let io = key.io_pair(Input::new(b"input").unwrap());
+        let proof = thin::Proof::prove(io, b"ad", &key);
+        assert_eq!(proof.verify(io, b"ad", &key.public_key()), Ok(()));
+
+        let mut bytes = [0; 112];
+        proof.encode(&mut bytes).unwrap();
+        assert_eq!(thin::Proof::decode(&bytes), Ok(proof));
     }
 
     /// An element and a scalar have 56 bytes.
