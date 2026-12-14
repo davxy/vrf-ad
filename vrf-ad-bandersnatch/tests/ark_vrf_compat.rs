@@ -924,6 +924,29 @@ mod snark {
         assert_eq!(verify_batch(&our_items), Ok(()));
     }
 
+    /// A user who moves from ark-vrf takes the `ring::Proof` of the crate
+    /// root, with no type parameter. It must be the SNARK proof of ark-vrf,
+    /// not the one-out-of-many proof.
+    #[test]
+    fn root_ring_proof_is_the_ark_vrf_proof() {
+        let ours = Setup::<BandersnatchSha512Ell2>::from_seed_insecure(RING_SIZE, SEED);
+        let theirs = RingSetup::<ArkSuite>::from_seed_insecure(RING_SIZE, SEED);
+        let (our_secrets, their_secrets) = rings::<BandersnatchSha512Ell2, ArkSuite>(1);
+        let (our_keys, their_keys) = public_keys(&our_secrets, &their_secrets);
+        let their_prover = theirs
+            .ring_context()
+            .ring_prover(theirs.prover_key(&their_keys).unwrap(), 0);
+        let their_io = their_secrets[0].io_pair(ark_vrf::Input::new(b"input").unwrap());
+        let their_proof = their_secrets[0].prove_ring(their_io, b"ad", &their_prover);
+
+        let proof = vrf_ad_bandersnatch::ring::Proof::decode(&ark_bytes(&their_proof)).unwrap();
+        let verifier = ours
+            .context()
+            .verifier(ours.verifier_key(&our_keys).unwrap());
+        let io = our_secrets[0].io_pair(Input::new(b"input").unwrap());
+        assert_eq!(proof.verify(io, b"ad", &verifier), Ok(()));
+    }
+
     /// The objects of a vector file: one key and one string value on each
     /// line.
     fn vectors(json: &str) -> Vec<BTreeMap<&str, &str>> {

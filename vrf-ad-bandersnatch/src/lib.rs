@@ -7,7 +7,8 @@
 //! system random source. No feature is on by default.
 //!
 //! The modules `v1` and `v2` have the suites and the types of `vrf-ad` for
-//! each. The crate root has the items of `v1`, the default.
+//! each. With the `snark` feature, their `ring` types use the `snark`
+//! membership proof. The crate root has the items of `v1`, the default.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -131,7 +132,11 @@ pub mod v1 {
     }
 
     vrf_ad::suite_types!(BandersnatchSha512Ell2);
-    vrf_ad::ring_suite_types!(BandersnatchSha512Ell2);
+    #[cfg(feature = "snark")]
+    vrf_ad::ring_suite_types!(
+        BandersnatchSha512Ell2,
+        crate::snark::Proof<BandersnatchSha512Ell2>
+    );
 }
 
 /// Suite `Bandersnatch-SHA512-ELL2-v2` and its types.
@@ -208,7 +213,11 @@ pub mod v2 {
     }
 
     vrf_ad::suite_types!(BandersnatchSha512Ell2);
-    vrf_ad::ring_suite_types!(BandersnatchSha512Ell2);
+    #[cfg(feature = "snark")]
+    vrf_ad::ring_suite_types!(
+        BandersnatchSha512Ell2,
+        crate::snark::Proof<BandersnatchSha512Ell2>
+    );
 }
 
 #[cfg(test)]

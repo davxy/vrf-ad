@@ -226,4 +226,26 @@ mod tests {
             assert_eq!(ring::verify_batch(&items), Ok(()));
         }
     }
+
+    /// A suite crate with its own membership proof, such as the SNARK of
+    /// Bandersnatch, gives its type with a path from the module of the call.
+    #[cfg(feature = "alloc")]
+    #[allow(dead_code, unused_imports, reason = "the test uses some of the types")]
+    mod generated_ring_types {
+        use crate::testing::TestSuite;
+        use crate::{Input, SecretKey, oom};
+
+        crate::ring_suite_types!(TestSuite, oom::Proof<TestSuite>);
+
+        #[test]
+        fn ring_proof_verifies() {
+            let secrets = [1, 2].map(|seed| SecretKey::<TestSuite>::from_seed([seed; 32]));
+            let ring = oom::Ring::new(&secrets.each_ref().map(SecretKey::public_key)).unwrap();
+            let ios = [secrets[1].io_pair(Input::new(b"input").unwrap())];
+            let proof = ring::Proof::prove(ios, b"ad", &secrets[1], &ring).unwrap();
+            assert_eq!(proof.verify(ios, b"ad", &ring), Ok(()));
+            let items = [ring::BatchItem::new(ios, b"ad", &proof, &ring)];
+            assert_eq!(ring::verify_batch(&items), Ok(()));
+        }
+    }
 }

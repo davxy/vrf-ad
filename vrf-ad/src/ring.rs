@@ -200,9 +200,12 @@ pub fn verify_batch<S: Suite, M: MembershipProof<S>>(
     M::verify_batch(items)
 }
 
-/// Define the `oom` and `ring` types of this crate for the suite `$suite`,
-/// with the one-out-of-many membership proof, in the module of the call.
-/// `$suite` must be in scope there.
+/// Define the `ring` types of this crate for the suite `$suite`, in the
+/// module of the call. `$suite` must be in scope there.
+///
+/// With one argument, the membership proof is [`oom::Proof`](crate::oom::Proof),
+/// and the macro also defines the `oom` types. A second argument gives the
+/// membership proof type, with paths from the module of the call.
 #[macro_export]
 macro_rules! ring_suite_types {
     ($suite:ident) => {
@@ -214,14 +217,19 @@ macro_rules! ring_suite_types {
             pub type Proof = $crate::oom::Proof<super::$suite>;
         }
 
-        /// Ring VRF with the one-out-of-many membership proof.
+        $crate::ring_suite_types!($suite, oom::Proof);
+    };
+    ($suite:ident, $membership:ty) => {
+        /// Ring VRF.
         pub mod ring {
+            use super::*;
+
             pub use $crate::ring::{MembershipProof, verify_batch};
 
             /// Ring VRF proof.
-            pub type Proof = $crate::ring::Proof<super::$suite, super::oom::Proof>;
+            pub type Proof = $crate::ring::Proof<$suite, $membership>;
             /// Ring VRF proof prepared for `verify_batch`.
-            pub type BatchItem<'a> = $crate::ring::BatchItem<'a, super::$suite, super::oom::Proof>;
+            pub type BatchItem<'a> = $crate::ring::BatchItem<'a, $suite, $membership>;
         }
     };
 }
