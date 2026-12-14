@@ -11,6 +11,11 @@ vrf-ad = { path = "../vrf-ad", features = ["alloc"] }
 vrf-ad-bandersnatch = { path = "../vrf-ad-bandersnatch" }
 vrf-ad-decaf448 = { path = "../vrf-ad-decaf448" }
 
+[features]
+# The SNARK in `jam.rs`. `getrandom` gives its prover a random source. A feature, so that
+# the other builds of the workspace do not get it.
+snark = ["vrf-ad-bandersnatch/getrandom"]
+
 [[bench]]
 name = "common"
 path = "common.rs"
@@ -35,3 +40,9 @@ harness = false
 name = "ring"
 path = "ring.rs"
 harness = false
+
+[[bench]]
+name = "jam"
+path = "jam.rs"
+harness = false
+required-features = ["snark"]
