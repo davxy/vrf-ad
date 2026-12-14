@@ -16,6 +16,8 @@ sha2 = { version = "0.11", default-features = false }
 shake = { version = "0.1", default-features = false }
 
 [features]
+default = ["alloc", "oom"]
 alloc = []
+oom = ["alloc"]
 # Generic tests for the suite crates. Not a public API.
-test-utils = ["alloc"]
+test-utils = ["oom"]

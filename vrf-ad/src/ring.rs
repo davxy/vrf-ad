@@ -204,8 +204,9 @@ pub fn verify_batch<S: Suite, M: MembershipProof<S>>(
 /// module of the call. `$suite` must be in scope there.
 ///
 /// With one argument, the membership proof is [`oom::Proof`](crate::oom::Proof),
-/// and the macro also defines the `oom` types. A second argument gives the
-/// membership proof type, with paths from the module of the call.
+/// and the macro also defines the `oom` types: this form needs the `oom`
+/// feature. A second argument gives the membership proof type, with paths
+/// from the module of the call.
 #[macro_export]
 macro_rules! ring_suite_types {
     ($suite:ident) => {

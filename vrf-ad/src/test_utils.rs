@@ -10,7 +10,7 @@ use group::ff::{Field, PrimeField};
 use group::{Group, GroupEncoding};
 use zeroize::Zeroize;
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "oom")]
 pub use ring::proof_round_trip;
 
 /// Run the generic tests of the `Suite` trait for a suite.
@@ -131,7 +131,7 @@ pub fn padding_is_the_hash<S: Suite>() {
     );
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "oom")]
 mod ring {
     use crate::oom;
     use crate::ring::{BatchItem, Proof, verify_batch};

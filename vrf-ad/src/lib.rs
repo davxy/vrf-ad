@@ -6,7 +6,8 @@
 //! `ed448-goldilocks` as the backend.
 //!
 //! The `alloc` feature adds the `ring` module and makes the proofs with many
-//! I/O pairs faster. No feature is on by default.
+//! I/O pairs faster. The `oom` feature adds the `oom` module and turns on
+//! `alloc`. Both are on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -20,7 +21,7 @@ mod element;
 pub mod hash_to_curve;
 mod io;
 mod msm;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "oom")]
 pub mod oom;
 pub mod pedersen;
 mod public;
@@ -200,7 +201,7 @@ mod tests {
         use crate::testing::TestSuite;
 
         crate::suite_types!(TestSuite);
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "oom")]
         crate::ring_suite_types!(TestSuite);
 
         #[test]
@@ -214,7 +215,7 @@ mod tests {
             assert_eq!(thin::verify_batch(&items), Ok(()));
         }
 
-        #[cfg(feature = "alloc")]
+        #[cfg(feature = "oom")]
         #[test]
         fn ring_proof_verifies() {
             let secrets = [1, 2].map(|seed| SecretKey::from_seed([seed; 32]));
@@ -229,7 +230,7 @@ mod tests {
 
     /// A suite crate with its own membership proof, such as the SNARK of
     /// Bandersnatch, gives its type with a path from the module of the call.
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "oom")]
     #[allow(dead_code, unused_imports, reason = "the test uses some of the types")]
     mod generated_ring_types {
         use crate::testing::TestSuite;
