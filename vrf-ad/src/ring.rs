@@ -199,3 +199,29 @@ pub fn verify_batch<S: Suite, M: MembershipProof<S>>(
     pedersen::verify_batch(&pedersen_items)?;
     M::verify_batch(items)
 }
+
+/// Define the `oom` and `ring` types of this crate for the suite `$suite`,
+/// with the one-out-of-many membership proof, in the module of the call.
+/// `$suite` must be in scope there.
+#[macro_export]
+macro_rules! ring_suite_types {
+    ($suite:ident) => {
+        /// One-out-of-many membership proof.
+        pub mod oom {
+            /// Ring of public keys, prepared for the proofs.
+            pub type Ring = $crate::oom::Ring<super::$suite>;
+            /// One-out-of-many membership proof.
+            pub type Proof = $crate::oom::Proof<super::$suite>;
+        }
+
+        /// Ring VRF with the one-out-of-many membership proof.
+        pub mod ring {
+            pub use $crate::ring::{MembershipProof, verify_batch};
+
+            /// Ring VRF proof.
+            pub type Proof = $crate::ring::Proof<super::$suite, super::oom::Proof>;
+            /// Ring VRF proof prepared for `verify_batch`.
+            pub type BatchItem<'a> = $crate::ring::BatchItem<'a, super::$suite, super::oom::Proof>;
+        }
+    };
+}
