@@ -1,6 +1,9 @@
 //! Suite on the Decaf448 group
 //! ([RFC 9496](https://www.rfc-editor.org/rfc/rfc9496)), with the pre-release
 //! `ed448-goldilocks` 0.14.0-pre.15 as the backend.
+//!
+//! The types of `vrf-ad` are here for the suite. The `alloc` feature adds the
+//! `oom` and `ring` modules. No feature is on by default.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -10,7 +13,7 @@ use ed448_goldilocks::hash2curve::GroupDigest;
 use ed448_goldilocks::{Decaf448, DecafPoint};
 use group::GroupEncoding;
 use shake::Shake256;
-use vrf_ad::{HASH_TO_GROUP_TAG, Suite};
+use vrf_ad::HASH_TO_GROUP_TAG;
 
 /// Suite `Decaf448-SHAKE256-v1`.
 ///
@@ -38,6 +41,10 @@ impl Suite for Decaf448Shake256 {
     }
 }
 
+vrf_ad::suite_types!(Decaf448Shake256);
+#[cfg(feature = "alloc")]
+vrf_ad::ring_suite_types!(Decaf448Shake256);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,8 +53,6 @@ mod tests {
     use ed448_goldilocks::{DecafScalar, ORDER};
     use group::ff::PrimeField;
     use group::{Group, GroupEncoding};
-    use vrf_ad::tiny::Proof;
-    use vrf_ad::{Input, SecretKey, thin};
 
     vrf_ad::suite_tests!(Decaf448Shake256);
 
@@ -106,21 +111,21 @@ mod tests {
     /// challenge of 28 bytes, then a scalar of 56 bytes.
     #[test]
     fn tiny_proof_round_trip() {
-        let key = SecretKey::<Decaf448Shake256>::from_seed([1; 32]);
+        let key = SecretKey::from_seed([1; 32]);
         let io = key.io_pair(Input::new(b"input").unwrap());
-        let proof = Proof::prove(io, b"ad", &key);
+        let proof = tiny::Proof::prove(io, b"ad", &key);
         assert_eq!(proof.verify(io, b"ad", &key.public_key()), Ok(()));
 
         let mut bytes = [0; 84];
         proof.encode(&mut bytes).unwrap();
-        assert_eq!(Proof::decode(&bytes), Ok(proof));
+        assert_eq!(tiny::Proof::decode(&bytes), Ok(proof));
     }
 
     /// No other test runs Thin VRF on this group. The encoding is part of the
     /// protocol: an element, then a scalar, each of 56 bytes.
     #[test]
     fn thin_proof_round_trip() {
-        let key = SecretKey::<Decaf448Shake256>::from_seed([1; 32]);
+        let key = SecretKey::from_seed([1; 32]);
         let io = key.io_pair(Input::new(b"input").unwrap());
         let proof = thin::Proof::prove(io, b"ad", &key);
         assert_eq!(proof.verify(io, b"ad", &key.public_key()), Ok(()));

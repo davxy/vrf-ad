@@ -67,6 +67,7 @@ jobs:
           - "-p vrf-ad"
           - "-p vrf-ad --features alloc"
           - "-p vrf-ad-decaf448"
+          - "-p vrf-ad-decaf448 --features alloc"
           # Not `getrandom`, which needs the random source of an OS.
           - "-p vrf-ad-bandersnatch --features snark"
     steps:

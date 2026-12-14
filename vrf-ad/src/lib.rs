@@ -132,11 +132,120 @@ pub trait Suite: Copy + Eq + Debug + Send + Sync + 'static {
     }
 }
 
+/// Define the types of this crate for the suite `$suite`, in the module of
+/// the call. `$suite` must be in scope there.
+#[macro_export]
+macro_rules! suite_types {
+    ($suite:ident) => {
+        pub use $crate::{Error, Suite};
+
+        /// Group element with its encoding.
+        pub type Element = $crate::Element<$suite>;
+        /// Scalar of the suite.
+        pub type Scalar = $crate::Scalar<$suite>;
+        /// Secret scalar.
+        pub type SecretScalar = $crate::SecretScalar<$suite>;
+        /// Secret key.
+        pub type SecretKey = $crate::SecretKey<$suite>;
+        /// Public key.
+        pub type PublicKey = $crate::PublicKey<$suite>;
+        /// VRF input.
+        pub type Input = $crate::Input<$suite>;
+        /// VRF output.
+        pub type Output = $crate::Output<$suite>;
+        /// VRF input and output.
+        pub type IoPair = $crate::IoPair<$suite>;
+
+        /// Tiny VRF.
+        pub mod tiny {
+            /// Tiny VRF proof.
+            pub type Proof = $crate::tiny::Proof<super::$suite>;
+        }
+
+        /// Thin VRF.
+        pub mod thin {
+            pub use $crate::thin::verify_batch;
+
+            /// Thin VRF proof.
+            pub type Proof = $crate::thin::Proof<super::$suite>;
+            /// Thin VRF proof prepared for `verify_batch`.
+            pub type BatchItem = $crate::thin::BatchItem<super::$suite>;
+        }
+
+        /// Pedersen VRF.
+        pub mod pedersen {
+            pub use $crate::pedersen::verify_batch;
+
+            /// Pedersen VRF proof.
+            pub type Proof = $crate::pedersen::Proof<super::$suite>;
+            /// Pedersen VRF proof prepared for `verify_batch`.
+            pub type BatchItem = $crate::pedersen::BatchItem<super::$suite>;
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     mod toy {
         use crate::testing::TestSuite;
 
         crate::suite_tests!(TestSuite);
+    }
+
+    /// A crate with more than one suite calls the macros in one module for
+    /// each suite, with the suite imported, and the generated modules must
+    /// find it there.
+    #[allow(dead_code, unused_imports, reason = "the tests use some of the types")]
+    mod generated_types {
+        use crate::testing::TestSuite;
+
+        crate::suite_types!(TestSuite);
+        #[cfg(feature = "alloc")]
+        crate::ring_suite_types!(TestSuite);
+
+        #[test]
+        fn thin_proof_verifies() {
+            let secret = SecretKey::from_seed([1; 32]);
+            let public = secret.public_key();
+            let ios = [secret.io_pair(Input::new(b"input").unwrap())];
+            let proof = thin::Proof::prove(ios, b"ad", &secret);
+            assert_eq!(proof.verify(ios, b"ad", &public), Ok(()));
+            let items = [thin::BatchItem::new(ios, b"ad", &proof, &public)];
+            assert_eq!(thin::verify_batch(&items), Ok(()));
+        }
+
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn ring_proof_verifies() {
+            let secrets = [1, 2].map(|seed| SecretKey::from_seed([seed; 32]));
+            let ring = oom::Ring::new(&secrets.each_ref().map(SecretKey::public_key)).unwrap();
+            let ios = [secrets[1].io_pair(Input::new(b"input").unwrap())];
+            let proof = ring::Proof::prove(ios, b"ad", &secrets[1], &ring).unwrap();
+            assert_eq!(proof.verify(ios, b"ad", &ring), Ok(()));
+            let items = [ring::BatchItem::new(ios, b"ad", &proof, &ring)];
+            assert_eq!(ring::verify_batch(&items), Ok(()));
+        }
+    }
+
+    /// A suite crate with its own membership proof, such as the SNARK of
+    /// Bandersnatch, gives its type with a path from the module of the call.
+    #[cfg(feature = "alloc")]
+    #[allow(dead_code, unused_imports, reason = "the test uses some of the types")]
+    mod generated_ring_types {
+        use crate::testing::TestSuite;
+        use crate::{Input, SecretKey, oom};
+
+        crate::ring_suite_types!(TestSuite, oom::Proof<TestSuite>);
+
+        #[test]
+        fn ring_proof_verifies() {
+            let secrets = [1, 2].map(|seed| SecretKey::<TestSuite>::from_seed([seed; 32]));
+            let ring = oom::Ring::new(&secrets.each_ref().map(SecretKey::public_key)).unwrap();
+            let ios = [secrets[1].io_pair(Input::new(b"input").unwrap())];
+            let proof = ring::Proof::prove(ios, b"ad", &secrets[1], &ring).unwrap();
+            assert_eq!(proof.verify(ios, b"ad", &ring), Ok(()));
+            let items = [ring::BatchItem::new(ios, b"ad", &proof, &ring)];
+            assert_eq!(ring::verify_batch(&items), Ok(()));
+        }
     }
 }
