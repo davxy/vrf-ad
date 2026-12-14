@@ -84,9 +84,8 @@ use group::ff::PrimeField;
 use group::{Group, GroupEncoding};
 use std::collections::BTreeSet;
 use vrf_ad::{Input, Output, PublicKey, SecretKey, SecretScalar, Suite, pedersen, thin, tiny};
-use vrf_ad_bandersnatch::{
-    BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2, BandersnatchSha512Ell2V2,
-};
+use vrf_ad_bandersnatch::v2::BandersnatchSha512Ell2 as BandersnatchSha512Ell2V2;
+use vrf_ad_bandersnatch::{BandersnatchPoint, BandersnatchScalar, BandersnatchSha512Ell2};
 
 type ArkSuite = ark_vrf::suites::bandersnatch::BandersnatchSha512Ell2;
 type ArkSuiteV2 = ark_vrf::suites::bandersnatch_v2::BandersnatchSha512Ell2;
