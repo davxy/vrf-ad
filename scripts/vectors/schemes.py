@@ -6,6 +6,8 @@ and nothing in it runs in constant time.
 
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -215,6 +217,10 @@ class Suite:
         ]
         return self.encode_all(commitments, responses + openings)
 
+    def membership_proofs(self, keys, index, blinding):
+        """The fields of a vector for the membership proofs of the suite."""
+        return {"oom_proof": self.prove_oom(keys, index, blinding).hex()}
+
 
 # The inputs, the additional data, the number of keys in the ring and the index of the prover. The
 # rings have 1, 1, 2 and 3 digits, and the second ring has no padding.
@@ -251,17 +257,16 @@ def vector(suite, name, case):
         "blinding": suite.encode_scalar(blinding).hex(),
         "pedersen_proof": pedersen_proof.hex(),
         "ring_pks": suite.encode_all(keys).hex(),
-        "oom_proof": suite.prove_oom(keys, index, blinding).hex(),
+        **suite.membership_proofs(keys, index, blinding),
     }
 
 
 def write_vectors(name, suite):
     """Write the vector file `name` of `suite`, or compare it with `--check`."""
     path = ROOT / name
-    vectors = [
-        vector(suite, f"{path.stem} - vector-{number}", case)
-        for number, case in enumerate(CASES, 1)
-    ]
+    names = [f"{path.stem} - vector-{number}" for number in range(1, len(CASES) + 1)]
+    with ProcessPoolExecutor() as pool:
+        vectors = list(pool.map(vector, repeat(suite), names, CASES))
     text = json.dumps(vectors, indent=2) + "\n"
     if "--check" not in sys.argv:
         path.parent.mkdir(parents=True, exist_ok=True)

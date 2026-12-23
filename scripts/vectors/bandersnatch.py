@@ -7,6 +7,7 @@
 
 import hashlib
 
+import snark
 from schemes import HASH_TO_GROUP, EdwardsCurve, Suite, u64, write_vectors
 
 
@@ -40,10 +41,13 @@ class BandersnatchSha512Ell2(Suite):
     def from_affine(self, x, y):
         return x, y, 1, x * y % self.modulus
 
-    def encode(self, element):
+    def to_affine(self, element):
         x, y, z, _ = element
         inverse = pow(z, -1, self.modulus)
-        x, y = x * inverse % self.modulus, y * inverse % self.modulus
+        return x * inverse % self.modulus, y * inverse % self.modulus
+
+    def encode(self, element):
+        x, y = self.to_affine(element)
         sign = x > self.modulus // 2
         return (y | sign << 255).to_bytes(32, "little")
 
@@ -113,15 +117,23 @@ class BandersnatchSha512Ell2(Suite):
         middle = self.field_element_len
         return self.curve.add(self.map(uniform[:middle]), self.map(uniform[middle:length]))
 
+    def membership_proofs(self, keys, index, blinding):
+        ring_commitment, proof = snark.prove(self, keys, index, blinding)
+        return {
+            **super().membership_proofs(keys, index, blinding),
+            "ring_pks_com": ring_commitment.hex(),
+            "snark_proof": proof.hex(),
+        }
+
 
 if __name__ == "__main__":
     write_vectors(
-        "vrf-ad-bandersnatch/data/vectors/bandersnatch_sha-512_ell2_oom.json",
+        "vrf-ad-bandersnatch/data/vectors/bandersnatch_sha-512_ell2.json",
         BandersnatchSha512Ell2(
             b"Bandersnatch-SHA512-ELL2-v1", BandersnatchSha512Ell2.field_element_len
         ),
     )
     write_vectors(
-        "vrf-ad-bandersnatch/data/vectors/bandersnatch_v2_sha-512_ell2_oom.json",
+        "vrf-ad-bandersnatch/data/vectors/bandersnatch_v2_sha-512_ell2.json",
         BandersnatchSha512Ell2(b"Bandersnatch-SHA512-ELL2-v2", hashlib.sha512().block_size),
     )

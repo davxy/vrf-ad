@@ -1099,12 +1099,12 @@ mod snark {
         bandersnatch_v1,
         BandersnatchSha512Ell2,
         ArkSuite,
-        "../data/vectors/bandersnatch_sha-512_ell2_ring.json"
+        "../data/vectors/ark-vrf/bandersnatch_sha-512_ell2_ring.json"
     );
     snark_tests!(
         bandersnatch_v2,
         BandersnatchSha512Ell2V2,
         ArkSuiteV2,
-        "../data/vectors/bandersnatch_v2_sha-512_ell2_ring.json"
+        "../data/vectors/ark-vrf/bandersnatch_v2_sha-512_ell2_ring.json"
     );
 }

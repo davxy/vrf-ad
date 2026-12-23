@@ -11,7 +11,7 @@ use group::{Group, GroupEncoding};
 use zeroize::Zeroize;
 
 #[cfg(feature = "oom")]
-pub use ring::{proof_round_trip, vectors_agree};
+pub use ring::{decode_hex, parse_vectors, proof_round_trip, vectors_agree};
 
 /// Run the generic tests of the `Suite` trait for a suite.
 #[doc(hidden)]
@@ -262,7 +262,7 @@ mod ring {
 
     /// The objects of a vector file: one key and one string value on each
     /// line.
-    fn parse_vectors(json: &str) -> Vec<BTreeMap<&str, &str>> {
+    pub fn parse_vectors(json: &str) -> Vec<BTreeMap<&str, &str>> {
         let mut vectors = Vec::new();
         let mut vector = BTreeMap::new();
         for line in json.lines().map(str::trim) {
@@ -276,7 +276,8 @@ mod ring {
         vectors
     }
 
-    fn decode_hex(text: &str) -> Vec<u8> {
+    /// The bytes of a hex string of a vector file.
+    pub fn decode_hex(text: &str) -> Vec<u8> {
         (0..text.len())
             .step_by(2)
             .map(|start| u8::from_str_radix(&text[start..start + 2], 16).unwrap())
