@@ -69,10 +69,10 @@ impl<S: Suite> Ring<S> {
     /// Add tables of multiples of the keys, of the padding and of `B`. The
     /// tables hold `(n + 2) * ceil((NUM_BITS + 1) / w)` elements, with `w =
     /// floor(log2(n + 2)) + 2`, and they cost about `(n + 2) * NUM_BITS`
-    /// doubles. For 1024 Decaf448 keys: 8.7 MB and 0.33 s, then 35 % less
-    /// time for `prove` and 31 % for `verify`. `verify_batch` saves about
-    /// the time that `verify` saves, for each ring. [`Clone`] copies the
-    /// tables.
+    /// doubles. For 1024 Decaf448 keys: about 10 MB and 0.2 s, then about
+    /// 40 % less time for `prove` and a third less for `verify`. The gain of
+    /// `verify_batch` gets smaller with more proofs of one ring: for 256
+    /// proofs and 1024 keys it is at most 2 %. [`Clone`] copies the tables.
     pub fn with_tables(mut self) -> Self {
         let elements: Vec<_> = self.key_elements().collect();
         self.tables = Some(Tables::new(&elements));
