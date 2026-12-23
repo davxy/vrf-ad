@@ -5,6 +5,10 @@ Suite crates: `vrf-ad-bandersnatch`, `vrf-ad-decaf448`
 Backends: arkworks 0.6 (no `asm`), `ed448-goldilocks` 0.14.0-pre.15 with the Solinas field of davxy/elliptic-curves#1 (`82352abb`, git dependency of `vrf-ad-decaf448`)
 Criterion: 0.8.2, `--quick` mode. Each value is the median of five runs.
 
+A release of `vrf-ad-decaf448` uses `ed448-goldilocks` 0.14.0-pre.15 of crates.io, which does not
+have the Solinas field. The Decaf448 operations with one proof then take 1.6 to 1.7 times as long,
+and `hash_to_group` takes 2.3 times as long.
+
 ```sh
 cargo bench --all-features --bench common --bench tiny --bench thin --bench pedersen --bench ring -- --quick
 ```
