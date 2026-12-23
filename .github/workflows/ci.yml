@@ -58,6 +58,15 @@ jobs:
       - name: Test
         run: cargo test --workspace ${{ matrix.features }}
 
+  vectors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the vectors with the Python implementation
+        run: |
+          scripts/vectors/bandersnatch.py --check
+          scripts/vectors/decaf448.py --check
+
   no-std:
     runs-on: ubuntu-latest
     strategy:
