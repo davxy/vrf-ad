@@ -192,8 +192,9 @@ mod ring {
     }
 
     /// Each value and each proof of the suite must have the bytes of `json`, a
-    /// file of `scripts/vectors/`. The scripts are another implementation, so
-    /// an agreement shows more than bytes that do not change.
+    /// file that `scripts/vectors/` writes. The scripts are another
+    /// implementation, so an agreement shows more than bytes that do not
+    /// change.
     pub fn vectors_agree<S: Suite>(json: &str) {
         let vectors = parse_vectors(json);
         assert_eq!(vectors.len(), 4);

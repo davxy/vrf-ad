@@ -52,8 +52,8 @@
 //!   I/O pairs.
 //! - The verification of the proofs of the other library, alone and in a
 //!   batch of two rings.
-//! - The Ring VRF vectors of ark-vrf 0.7.0 in `data/vectors/`, with the
-//!   Zcash SRS of `data/srs/`.
+//! - The Ring VRF vectors of ark-vrf 0.7.0 in `data/vectors/ark-vrf/`, with
+//!   the Zcash SRS of `data/srs/`.
 //!
 //! Not tested:
 //!
