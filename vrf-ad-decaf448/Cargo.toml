@@ -2,6 +2,8 @@
 name = "vrf-ad-decaf448"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Decaf448 suite for vrf-ad"
 
 [dependencies]
 # Pre-release, so the version is exact: a later pre-release can change the API.

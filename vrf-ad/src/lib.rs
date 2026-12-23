@@ -1,14 +1,4 @@
-//! Verifiable random functions with additional data (VRF-AD), generic over a
-//! [`Suite`] on a prime-order group of the [`group`] crate.
-//!
-//! The suites are in other crates: `vrf-ad-bandersnatch`, with arkworks as
-//! the backend and a SNARK membership proof, and `vrf-ad-decaf448`, with
-//! `ed448-goldilocks` as the backend.
-//!
-//! The `alloc` feature adds the `ring` module and makes the proofs with many
-//! I/O pairs faster. The `oom` feature adds the `oom` module and turns on
-//! `alloc`. Both are on by default.
-
+#![doc = include_str!("../README.md")]
 #![no_std]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]

@@ -1,15 +1,4 @@
-//! Suites on the Bandersnatch curve
-//! ([ePrint 2021/1152](https://eprint.iacr.org/2021/1152)), with arkworks as
-//! the backend. It needs `alloc`.
-//!
-//! The `snark` feature adds the `snark` module, a membership proof for the
-//! Ring VRF with a KZG setup, and the `getrandom` feature gives its prover the
-//! system random source. No feature is on by default.
-//!
-//! The modules `v1` and `v2` have the suites and the types of `vrf-ad` for
-//! each. With the `snark` feature, their `ring` types use the `snark`
-//! membership proof. The crate root has the items of `v1`, the default.
-
+#![doc = include_str!("../README.md")]
 #![no_std]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]

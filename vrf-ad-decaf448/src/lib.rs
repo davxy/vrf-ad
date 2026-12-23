@@ -1,11 +1,4 @@
-//! Suite on the Decaf448 group
-//! ([RFC 9496](https://www.rfc-editor.org/rfc/rfc9496)), with the pre-release
-//! `ed448-goldilocks` 0.14.0-pre.15 as the backend.
-//!
-//! The types of `vrf-ad` are here for the suite. The `alloc` feature makes the
-//! proofs with many I/O pairs faster. The `oom` feature adds the `oom` and
-//! `ring` modules and turns on `alloc`. Both are on by default.
-
+#![doc = include_str!("../README.md")]
 #![no_std]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]

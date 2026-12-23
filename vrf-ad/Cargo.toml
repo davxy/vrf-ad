@@ -2,6 +2,8 @@
 name = "vrf-ad"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Verifiable random functions with additional data, generic over a prime-order group"
 
 [dependencies]
 digest = { version = "0.11", default-features = false }
