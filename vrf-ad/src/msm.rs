@@ -1,7 +1,7 @@
 //! Multi-scalar multiplication: Straus for few terms and, with `alloc`,
 //! Pippenger for many terms, also with tables of fixed elements.
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "oom")]
 pub(crate) use self::pippenger::Tables;
 #[cfg(feature = "alloc")]
 use self::pippenger::{MIN_TERMS, pippenger};
@@ -315,6 +315,7 @@ mod pippenger {
         multiples: Vec<S::Group>,
     }
 
+    #[cfg_attr(not(feature = "oom"), allow(dead_code))]
     impl<S: Suite> Tables<S> {
         /// Tables with windows of `log2(n) + 2` bits for `n` elements: the
         /// `2^w` additions of the buckets are then a small part of the sum.
