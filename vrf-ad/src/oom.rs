@@ -554,16 +554,16 @@ fn verify_ring_batch<S: Suite>(
 
         let powers = powers::<S>(c, digits + 1);
         item_terms.extend([
-            (proof.masks.into_item(), -masks_weight),
-            (proof.selectors.into_item(), -(masks_weight * c)),
-            (proof.cross_terms.into_item(), -(squares_weight * c)),
-            (proof.squares.into_item(), -squares_weight),
+            (-proof.masks.into_item(), masks_weight),
+            (-proof.selectors.into_item(), masks_weight * c),
+            (-proof.cross_terms.into_item(), squares_weight * c),
+            (-proof.squares.into_item(), squares_weight),
             (key_commitment.into_item(), key_weight * powers[digits]),
         ]);
         let coefficient_terms = proof.coefficients.iter().zip(&powers);
         item_terms.extend(
             coefficient_terms
-                .map(|(coefficient, power)| (coefficient.into_item(), -(key_weight * power))),
+                .map(|(coefficient, power)| (-coefficient.into_item(), key_weight * power)),
         );
     }
 
