@@ -1,6 +1,6 @@
 # Data
 
-Copies from the `data/` directory of ark-vrf 0.7.0, with no change.
+Copies from the `data/` directory of ark-vrf 0.7.0, with no change:
 
 - `srs/bls12-381-srs-2-11-uncompressed-zcash.bin`: the KZG parameters of the SNARK membership
   proof (`snark::PcsParams`), in the uncompressed arkworks encoding. Derived from the
@@ -10,3 +10,12 @@ Copies from the `data/` directory of ark-vrf 0.7.0, with no change.
   `vectors/bandersnatch_v2_sha-512_ell2_ring.json`: the Ring VRF vectors of ark-vrf for the
   Bandersnatch suites v1 and v2. They use the SRS above and provers that do not blind.
   `tests/ark_vrf_compat.rs` checks them.
+
+Not from ark-vrf:
+
+- `vectors/bandersnatch_sha-512_ell2_oom.json` and `vectors/bandersnatch_v2_sha-512_ell2_oom.json`:
+  vectors of the suites v1 and v2 with the one-out-of-many membership proof. They come from
+  [`scripts/vectors/bandersnatch.py`](https://github.com/davxy/vrf-ad/blob/main/scripts/vectors/bandersnatch.py),
+  a second implementation, and have the fields of the
+  [Decaf448 vectors](https://github.com/davxy/vrf-ad/blob/main/vrf-ad-decaf448/data/README.md).
+  `tests/oom_vectors.rs` checks them.
