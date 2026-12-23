@@ -56,7 +56,7 @@ impl<S: Suite> Proof<S> {
         let terms = pairs(Some(*public), ios)
             .zip(weights::<S>(&transcript))
             .flat_map(|((input, output), weight)| {
-                [(input, weight * self.s), (output, -(weight * c))]
+                [(input, weight * self.s), (-output, weight * c)]
             });
         let commitment = Element::new(linear_combination::<S>(terms));
         if challenge::<S>(transcript, &[commitment]) != self.c {

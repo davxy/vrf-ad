@@ -20,22 +20,43 @@ fn secret_key<S: Suite>(index: usize) -> SecretKey<S> {
     SecretKey::from_seed(seed)
 }
 
-fn bench_ring_new<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
-    let mut group = c.benchmark_group(bench_id::<S>("ring_new"));
+/// The rings of the `ring_*` benches, and of the `ring_tables_*` benches.
+type NewRing<S> = fn(&[PublicKey<S>]) -> Ring<S>;
+
+fn without_tables<S: Suite>(keys: &[PublicKey<S>]) -> Ring<S> {
+    Ring::new(keys).unwrap()
+}
+
+fn with_tables<S: Suite>(keys: &[PublicKey<S>]) -> Ring<S> {
+    Ring::new(keys).unwrap().with_tables()
+}
+
+fn bench_ring_new<S: Suite>(
+    c: &mut Criterion,
+    keys: &[PublicKey<S>],
+    prefix: &str,
+    new_ring: NewRing<S>,
+) {
+    let mut group = c.benchmark_group(bench_id::<S>(&format!("{prefix}_new")));
     group.sample_size(10);
     for size in RING_SIZES {
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| Ring::new(black_box(&keys[..size])).unwrap());
+            b.iter(|| new_ring(black_box(&keys[..size])));
         });
     }
     group.finish();
 }
 
-fn bench_ring_prove<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
-    let mut group = c.benchmark_group(bench_id::<S>("ring_prove"));
+fn bench_ring_prove<S: Suite>(
+    c: &mut Criterion,
+    keys: &[PublicKey<S>],
+    prefix: &str,
+    new_ring: NewRing<S>,
+) {
+    let mut group = c.benchmark_group(bench_id::<S>(&format!("{prefix}_prove")));
     group.sample_size(10);
     for size in RING_SIZES {
-        let ring = Ring::new(&keys[..size]).unwrap();
+        let ring = new_ring(&keys[..size]);
         let sk = secret_key::<S>(size / 2);
         let io = sk.io_pair(Input::<S>::new(b"bench input data").unwrap());
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
@@ -45,11 +66,16 @@ fn bench_ring_prove<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
     group.finish();
 }
 
-fn bench_ring_verify<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
-    let mut group = c.benchmark_group(bench_id::<S>("ring_verify"));
+fn bench_ring_verify<S: Suite>(
+    c: &mut Criterion,
+    keys: &[PublicKey<S>],
+    prefix: &str,
+    new_ring: NewRing<S>,
+) {
+    let mut group = c.benchmark_group(bench_id::<S>(&format!("{prefix}_verify")));
     group.sample_size(10);
     for size in RING_SIZES {
-        let ring = Ring::new(&keys[..size]).unwrap();
+        let ring = new_ring(&keys[..size]);
         let sk = secret_key::<S>(size / 2);
         let io = sk.io_pair(Input::<S>::new(b"bench input data").unwrap());
         let proof = RingProof::prove(io, b"ad", &sk, &ring).unwrap();
@@ -64,38 +90,51 @@ fn bench_ring_verify<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
     group.finish();
 }
 
-fn bench_ring_batch<S: Suite>(c: &mut Criterion, keys: &[PublicKey<S>]) {
-    let ring = Ring::new(&keys[..BATCH_RING_SIZE]).unwrap();
-    let proofs: Vec<(IoPair<S>, Vec<u8>, RingProof<S>)> = (0..BATCH_SIZES[BATCH_SIZES.len() - 1])
+type BatchProof<S> = (IoPair<S>, Vec<u8>, RingProof<S>);
+
+fn batch_proofs<S: Suite>(ring: &Ring<S>) -> Vec<BatchProof<S>> {
+    (0..BATCH_SIZES[BATCH_SIZES.len() - 1])
         .map(|index| {
             let sk = secret_key::<S>(index);
             let io = sk.io_pair(Input::<S>::new(format!("input-{index}").as_bytes()).unwrap());
             let ad = format!("ad-{index}").into_bytes();
-            let proof = RingProof::prove(io, &ad, &sk, &ring).unwrap();
+            let proof = RingProof::prove(io, &ad, &sk, ring).unwrap();
             (io, ad, proof)
         })
-        .collect();
-    let prepare =
-        |proofs: &[(IoPair<S>, Vec<u8>, RingProof<S>)]| -> Vec<BatchItem<'_, S, oom::Proof<S>>> {
-            proofs
-                .iter()
-                .map(|(io, ad, proof)| BatchItem::new(*io, ad, proof, &ring))
-                .collect()
-        };
+        .collect()
+}
 
+fn prepare<'a, S: Suite>(
+    proofs: &'a [BatchProof<S>],
+    ring: &'a Ring<S>,
+) -> Vec<BatchItem<'a, S, oom::Proof<S>>> {
+    proofs
+        .iter()
+        .map(|(io, ad, proof)| BatchItem::new(*io, ad, proof, ring))
+        .collect()
+}
+
+fn bench_ring_batch_prepare<S: Suite>(c: &mut Criterion, proofs: &[BatchProof<S>], ring: &Ring<S>) {
     let mut group = c.benchmark_group(bench_id::<S>("ring_batch_prepare"));
     group.sample_size(10);
     for size in BATCH_SIZES {
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| prepare(black_box(&proofs[..size])));
+            b.iter(|| prepare(black_box(&proofs[..size]), ring));
         });
     }
     group.finish();
+}
 
-    let mut group = c.benchmark_group(bench_id::<S>("ring_batch_verify"));
+fn bench_ring_batch_verify<S: Suite>(
+    c: &mut Criterion,
+    proofs: &[BatchProof<S>],
+    ring: &Ring<S>,
+    prefix: &str,
+) {
+    let mut group = c.benchmark_group(bench_id::<S>(&format!("{prefix}_batch_verify")));
     group.sample_size(10);
     for size in BATCH_SIZES {
-        let items = prepare(&proofs[..size]);
+        let items = prepare(&proofs[..size], ring);
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
             b.iter(|| verify_batch(black_box(&items)).unwrap());
         });
@@ -107,10 +146,18 @@ fn bench_ring_suite<S: Suite>(c: &mut Criterion) {
     let keys: Vec<PublicKey<S>> = (0..RING_SIZES[RING_SIZES.len() - 1])
         .map(|index| secret_key::<S>(index).public_key())
         .collect();
-    bench_ring_new(c, &keys);
-    bench_ring_prove(c, &keys);
-    bench_ring_verify(c, &keys);
-    bench_ring_batch(c, &keys);
+    bench_ring_new(c, &keys, "ring", without_tables);
+    bench_ring_prove(c, &keys, "ring", without_tables);
+    bench_ring_verify(c, &keys, "ring", without_tables);
+    let ring = without_tables(&keys[..BATCH_RING_SIZE]);
+    let proofs = batch_proofs(&ring);
+    bench_ring_batch_prepare(c, &proofs, &ring);
+    bench_ring_batch_verify(c, &proofs, &ring, "ring");
+
+    bench_ring_new(c, &keys, "ring_tables", with_tables);
+    bench_ring_prove(c, &keys, "ring_tables", with_tables);
+    bench_ring_verify(c, &keys, "ring_tables", with_tables);
+    bench_ring_batch_verify(c, &proofs, &ring.with_tables(), "ring_tables");
 }
 
 fn bench_ring(c: &mut Criterion) {

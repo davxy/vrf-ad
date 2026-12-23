@@ -58,6 +58,21 @@ jobs:
       - name: Test
         run: cargo test --workspace ${{ matrix.features }}
 
+  # `cargo publish` removes the git source of `ed448-goldilocks`, so a release uses crates.io.
+  decaf448-crates-io:
+    runs-on: ubuntu-latest
+    env:
+      PATCH: 'patch."https://github.com/davxy/elliptic-curves".ed448-goldilocks.version="=0.14.0-pre.15"'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Cargo gives only a warning for a patch that it does not use.
+      - name: Check that the patch is used
+        run: cargo tree --config "$PATCH" -i "registry+https://github.com/rust-lang/crates.io-index#ed448-goldilocks"
+      - name: Test
+        run: cargo test -p vrf-ad-decaf448 --config "$PATCH"
+
   vectors:
     runs-on: ubuntu-latest
     steps:

@@ -60,7 +60,7 @@ impl<S: Suite> Proof<S> {
         let terms = pairs(Some(*public), ios)
             .zip(weights::<S>(&transcript))
             .flat_map(|((input, output), weight)| {
-                [(input, weight * self.s), (output, -(weight * c))]
+                [(input, weight * self.s), (-output, weight * c)]
             });
         if linear_combination::<S>(terms) != self.r.into_item() {
             return Err(Error::VerificationFailure);
