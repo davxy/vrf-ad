@@ -1,11 +1,4 @@
-//! Suites on the Bandersnatch curve
-//! ([ePrint 2021/1152](https://eprint.iacr.org/2021/1152)), with arkworks as
-//! the backend. It needs `alloc`.
-//!
-//! The `snark` feature adds the `snark` module, a membership proof for the
-//! Ring VRF with a KZG setup, and the `getrandom` feature gives its prover the
-//! system random source. No feature is on by default.
-
+#![doc = include_str!("../README.md")]
 #![no_std]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -17,13 +10,11 @@ mod arkworks;
 #[cfg(feature = "snark")]
 pub mod snark;
 
-use ark_ed_on_bls12_381_bandersnatch::{EdwardsAffine, EdwardsProjective, Fr};
+pub use v1::*;
+
+use ark_ed_on_bls12_381_bandersnatch::{EdwardsProjective, Fr};
 use ark_ff::MontFp;
 use arkworks::{ArkCurve, ArkPoint, ArkScalar};
-use sha2::Sha512;
-use vrf_ad::Suite;
-use vrf_ad::hash_to_curve;
-use vrf_ad::xof::DigestXof;
 
 /// Bandersnatch curve: the parameter of the point and scalar types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,128 +46,167 @@ const GENERATOR_BYTES: [u8; 32] = [
     0x86, 0xd5, 0xdc, 0xba, 0x50, 0x8b, 0x7d, 0x15, 0x0f, 0x3e, 0x12, 0xda, 0x9e, 0x66, 0x6c, 0x2a,
 ];
 
-/// Suite `Bandersnatch-SHA512-ELL2-v1`.
-///
-/// - XOF: SHA-512 in counter mode.
-/// - Hash-to-group: Elligator2 with `expand_message_xmd` and SHA-512, with
-///   the `Z_pad` length of arkworks 0.6.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BandersnatchSha512Ell2;
+/// Suite `Bandersnatch-SHA512-ELL2-v1` and its types. The crate root has
+/// the same items.
+pub mod v1 {
+    use crate::{BandersnatchPoint, GENERATOR_BYTES};
+    use ark_ed_on_bls12_381_bandersnatch::EdwardsAffine;
+    use ark_ff::MontFp;
+    use sha2::Sha512;
+    use vrf_ad::hash_to_curve;
+    use vrf_ad::xof::DigestXof;
 
-impl Suite for BandersnatchSha512Ell2 {
-    const SUITE_ID: &'static [u8] = b"Bandersnatch-SHA512-ELL2-v1";
-    const SECURITY_LEN: usize = 16;
-    type Group = BandersnatchPoint;
-    type Xof = DigestXof<Sha512>;
+    /// Suite `Bandersnatch-SHA512-ELL2-v1`.
+    ///
+    /// - XOF: SHA-512 in counter mode.
+    /// - Hash-to-group: Elligator2 with `expand_message_xmd` and SHA-512, with
+    ///   the `Z_pad` length of arkworks 0.6.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BandersnatchSha512Ell2;
 
-    fn hash_to_group(data: &[u8]) -> BandersnatchPoint {
-        hash_to_curve::ell2_xmd_element_pad::<Self, Sha512>(data)
+    impl Suite for BandersnatchSha512Ell2 {
+        const SUITE_ID: &'static [u8] = b"Bandersnatch-SHA512-ELL2-v1";
+        const SECURITY_LEN: usize = 16;
+        type Group = BandersnatchPoint;
+        type Xof = DigestXof<Sha512>;
+
+        fn hash_to_group(data: &[u8]) -> BandersnatchPoint {
+            hash_to_curve::ell2_xmd_element_pad::<Self, Sha512>(data)
+        }
+
+        fn generator_bytes() -> [u8; 32] {
+            GENERATOR_BYTES
+        }
+
+        fn blinding_base() -> BandersnatchPoint {
+            const BLINDING_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+                MontFp!(
+                    "23335687741101763108036518445642207119627658113885888016488710494487028845889"
+                ),
+                MontFp!(
+                    "5552214580375038693022409684979828600325210968745774080859660443337357929963"
+                ),
+            );
+            BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
+        }
+
+        fn padding() -> BandersnatchPoint {
+            const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
+                MontFp!(
+                    "26913883415342152801331916189968962157924271221160514298872262294143390094043"
+                ),
+                MontFp!(
+                    "30874728313203001508631936119690348239461579770372782660098261717479009115354"
+                ),
+            );
+            BandersnatchPoint::from_subgroup_point(PADDING)
+        }
     }
 
-    fn generator_bytes() -> [u8; 32] {
-        GENERATOR_BYTES
+    #[cfg(feature = "snark")]
+    impl crate::snark::SnarkSuite for BandersnatchSha512Ell2 {
+        type Pairing = ark_bls12_381::Bls12_381;
+
+        fn accumulator_base() -> BandersnatchPoint {
+            const ACCUMULATOR_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+                MontFp!(
+                    "14056632001415368875257708737821299882600475929746323097150942355715730684350"
+                ),
+                MontFp!(
+                    "10322661992765989500407719465917595459409463902187386706652408883505670839210"
+                ),
+            );
+            BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
+        }
     }
 
-    fn blinding_base() -> BandersnatchPoint {
-        const BLINDING_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "23335687741101763108036518445642207119627658113885888016488710494487028845889"
-            ),
-            MontFp!("5552214580375038693022409684979828600325210968745774080859660443337357929963"),
-        );
-        BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
-    }
-
-    fn padding() -> BandersnatchPoint {
-        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "26913883415342152801331916189968962157924271221160514298872262294143390094043"
-            ),
-            MontFp!(
-                "30874728313203001508631936119690348239461579770372782660098261717479009115354"
-            ),
-        );
-        BandersnatchPoint::from_subgroup_point(PADDING)
-    }
+    vrf_ad::suite_types!(BandersnatchSha512Ell2);
+    #[cfg(feature = "snark")]
+    vrf_ad::ring_suite_types!(
+        BandersnatchSha512Ell2,
+        crate::snark::Proof<BandersnatchSha512Ell2>
+    );
 }
 
-#[cfg(feature = "snark")]
-impl snark::SnarkSuite for BandersnatchSha512Ell2 {
-    type Pairing = ark_bls12_381::Bls12_381;
+/// Suite `Bandersnatch-SHA512-ELL2-v2` and its types.
+pub mod v2 {
+    use crate::{BandersnatchPoint, GENERATOR_BYTES};
+    use ark_ed_on_bls12_381_bandersnatch::EdwardsAffine;
+    use ark_ff::MontFp;
+    use sha2::Sha512;
+    use vrf_ad::hash_to_curve;
+    use vrf_ad::xof::DigestXof;
 
-    fn accumulator_base() -> BandersnatchPoint {
-        const ACCUMULATOR_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "14056632001415368875257708737821299882600475929746323097150942355715730684350"
-            ),
-            MontFp!(
-                "10322661992765989500407719465917595459409463902187386706652408883505670839210"
-            ),
-        );
-        BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
+    /// Suite `Bandersnatch-SHA512-ELL2-v2`.
+    ///
+    /// - XOF: SHA-512 in counter mode.
+    /// - Hash-to-group: Elligator2 with `expand_message_xmd` and SHA-512, with
+    ///   the `Z_pad` length of RFC 9380.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BandersnatchSha512Ell2;
+
+    impl Suite for BandersnatchSha512Ell2 {
+        const SUITE_ID: &'static [u8] = b"Bandersnatch-SHA512-ELL2-v2";
+        const SECURITY_LEN: usize = 16;
+        type Group = BandersnatchPoint;
+        type Xof = DigestXof<Sha512>;
+
+        fn hash_to_group(data: &[u8]) -> BandersnatchPoint {
+            hash_to_curve::ell2_xmd::<Self, Sha512>(data)
+        }
+
+        fn generator_bytes() -> [u8; 32] {
+            GENERATOR_BYTES
+        }
+
+        fn blinding_base() -> BandersnatchPoint {
+            const BLINDING_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+                MontFp!(
+                    "22118296430398992055659154342014487674511290404553062345415468198994042557513"
+                ),
+                MontFp!(
+                    "18459022064371835405469327450010492648577157228683351878003831466280791690623"
+                ),
+            );
+            BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
+        }
+
+        fn padding() -> BandersnatchPoint {
+            const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
+                MontFp!(
+                    "18789570585008552774270602428553056801045807996334418548416712705681035018569"
+                ),
+                MontFp!(
+                    "14678106766635305884560840136502131745233404248640991555472450068125753994317"
+                ),
+            );
+            BandersnatchPoint::from_subgroup_point(PADDING)
+        }
     }
-}
 
-/// Suite `Bandersnatch-SHA512-ELL2-v2`.
-///
-/// - XOF: SHA-512 in counter mode.
-/// - Hash-to-group: Elligator2 with `expand_message_xmd` and SHA-512, with
-///   the `Z_pad` length of RFC 9380.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BandersnatchSha512Ell2V2;
+    #[cfg(feature = "snark")]
+    impl crate::snark::SnarkSuite for BandersnatchSha512Ell2 {
+        type Pairing = ark_bls12_381::Bls12_381;
 
-impl Suite for BandersnatchSha512Ell2V2 {
-    const SUITE_ID: &'static [u8] = b"Bandersnatch-SHA512-ELL2-v2";
-    const SECURITY_LEN: usize = 16;
-    type Group = BandersnatchPoint;
-    type Xof = DigestXof<Sha512>;
-
-    fn hash_to_group(data: &[u8]) -> BandersnatchPoint {
-        hash_to_curve::ell2_xmd::<Self, Sha512>(data)
+        fn accumulator_base() -> BandersnatchPoint {
+            const ACCUMULATOR_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
+                MontFp!(
+                    "13464469348211009478996801625416047694368983200892816868679829969586642297960"
+                ),
+                MontFp!(
+                    "3798694867683671293969902550342975803355534254442652542336263418633380224327"
+                ),
+            );
+            BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
+        }
     }
 
-    fn generator_bytes() -> [u8; 32] {
-        GENERATOR_BYTES
-    }
-
-    fn blinding_base() -> BandersnatchPoint {
-        const BLINDING_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "22118296430398992055659154342014487674511290404553062345415468198994042557513"
-            ),
-            MontFp!(
-                "18459022064371835405469327450010492648577157228683351878003831466280791690623"
-            ),
-        );
-        BandersnatchPoint::from_subgroup_point(BLINDING_BASE)
-    }
-
-    fn padding() -> BandersnatchPoint {
-        const PADDING: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "18789570585008552774270602428553056801045807996334418548416712705681035018569"
-            ),
-            MontFp!(
-                "14678106766635305884560840136502131745233404248640991555472450068125753994317"
-            ),
-        );
-        BandersnatchPoint::from_subgroup_point(PADDING)
-    }
-}
-
-#[cfg(feature = "snark")]
-impl snark::SnarkSuite for BandersnatchSha512Ell2V2 {
-    type Pairing = ark_bls12_381::Bls12_381;
-
-    fn accumulator_base() -> BandersnatchPoint {
-        const ACCUMULATOR_BASE: EdwardsAffine = EdwardsAffine::new_unchecked(
-            MontFp!(
-                "13464469348211009478996801625416047694368983200892816868679829969586642297960"
-            ),
-            MontFp!("3798694867683671293969902550342975803355534254442652542336263418633380224327"),
-        );
-        BandersnatchPoint::from_subgroup_point(ACCUMULATOR_BASE)
-    }
+    vrf_ad::suite_types!(BandersnatchSha512Ell2);
+    #[cfg(feature = "snark")]
+    vrf_ad::ring_suite_types!(
+        BandersnatchSha512Ell2,
+        crate::snark::Proof<BandersnatchSha512Ell2>
+    );
 }
 
 #[cfg(test)]
@@ -185,7 +215,6 @@ mod tests {
 
     use super::*;
     use std::format;
-    use vrf_ad::SecretKey;
 
     crate::arkworks::tests::curve_tests!(Bandersnatch);
     vrf_ad::suite_tests!(BandersnatchSha512Ell2);
@@ -201,7 +230,7 @@ mod tests {
     /// toy group of the `vrf-ad` tests, so the test is in a suite crate.
     #[test]
     fn key_debug_redacts_scalar() {
-        let key = SecretKey::<BandersnatchSha512Ell2>::from_seed([1; 32]);
+        let key = SecretKey::from_seed([1; 32]);
         let output = format!("{key:?}");
         assert!(!output.contains(&format!("{:?}", key.scalar().expose_secret())));
     }
@@ -220,13 +249,13 @@ mod tests {
     }
 
     mod v2 {
-        use super::*;
+        use crate::v2::BandersnatchSha512Ell2;
 
-        vrf_ad::suite_tests!(BandersnatchSha512Ell2V2);
+        vrf_ad::suite_tests!(BandersnatchSha512Ell2);
 
         #[cfg(feature = "snark")]
         crate::snark::tests::snark_tests!(
-            BandersnatchSha512Ell2V2:
+            BandersnatchSha512Ell2:
             accumulator_base_is_the_hash,
             no_element_gives_an_exceptional_sum,
             proofs_verify_and_bind_the_statement,

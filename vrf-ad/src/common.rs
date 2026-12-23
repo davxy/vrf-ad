@@ -20,7 +20,7 @@ pub(crate) enum Tag {
     PedersenVrf = 0x02,
     /// Statement of a ring membership proof, after `SUITE_ID`
     /// ([`Ring`](crate::oom::Ring)).
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "oom")]
     RingProof = 0x03,
     /// Expansion of the secret scalar into 64 bytes, after the input of [`nonce`].
     NonceExpand = 0x10,
@@ -32,7 +32,7 @@ pub(crate) enum Tag {
     PedersenBlinding = 0x12,
     /// Nonces of a ring membership proof, after the statement and before
     /// the index and a counter. The result is the input of [`nonce`].
-    #[cfg(feature = "alloc")]
+    #[cfg(feature = "oom")]
     RingNonce = 0x14,
     /// Hash of a VRF output, after `SUITE_ID` ([`Output::hash`](crate::Output::hash)).
     OutputHash = 0x20,

@@ -2,6 +2,8 @@
 name = "vrf-ad-bandersnatch"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Bandersnatch suites for vrf-ad, with a SNARK membership proof for the Ring VRF"
 
 [dependencies]
 ark-bls12-381 = { version = "0.6", default-features = false, features = ["curve"], optional = true }
@@ -16,7 +18,7 @@ group ={ version = "0.14", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 subtle = { version = "2.2", default-features = false }
-vrf-ad = { version = "0.1.0", path = "../vrf-ad", features = ["alloc"] }
+vrf-ad = { version = "0.1.0", path = "../vrf-ad", default-features = false, features = ["alloc"] }
 w3f-ring-proof = { version = "0.0.11", default-features = false, optional = true }
 zeroize = { version = "1.8", default-features = false }
 

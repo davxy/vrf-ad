@@ -10,8 +10,8 @@ use group::ff::{Field, PrimeField};
 use group::{Group, GroupEncoding};
 use zeroize::Zeroize;
 
-#[cfg(feature = "alloc")]
-pub use ring::proof_round_trip;
+#[cfg(feature = "oom")]
+pub use ring::{decode_hex, parse_vectors, proof_round_trip, vectors_agree};
 
 /// Run the generic tests of the `Suite` trait for a suite.
 #[doc(hidden)]
@@ -131,13 +131,18 @@ pub fn padding_is_the_hash<S: Suite>() {
     );
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(feature = "oom")]
 mod ring {
     use crate::oom;
+    use crate::pedersen::element_len;
     use crate::ring::{BatchItem, Proof, verify_batch};
-    use crate::{Error, Input, SecretKey, Suite};
+    use crate::{Error, Input, PublicKey, SecretKey, Suite, pedersen, thin, tiny};
+    use alloc::collections::BTreeMap;
     use alloc::vec;
     use alloc::vec::Vec;
+    use core::mem;
+    use group::GroupEncoding;
+    use group::ff::PrimeField;
 
     type RingProof<S> = Proof<S, oom::Proof<S>>;
 
@@ -184,5 +189,102 @@ mod ring {
             verify_batch(&other_ring_items),
             Err(Error::VerificationFailure)
         );
+    }
+
+    /// Each value and each proof of the suite must have the bytes of `json`, a
+    /// file of `scripts/vectors/`. The scripts are another implementation, so
+    /// an agreement shows more than bytes that do not change.
+    pub fn vectors_agree<S: Suite>(json: &str) {
+        let vectors = parse_vectors(json);
+        assert_eq!(vectors.len(), 4);
+        vectors.iter().for_each(vector_agrees::<S>);
+    }
+
+    fn vector_agrees<S: Suite>(vector: &BTreeMap<&str, &str>) {
+        let bytes = |key: &str| decode_hex(vector[key]);
+        let check = |key: &str, actual: &[u8]| {
+            assert_eq!(actual, bytes(key), "{}: {key}", vector["comment"]);
+        };
+
+        let secret = SecretKey::<S>::from_seed(bytes("seed").try_into().unwrap());
+        let public = secret.public_key();
+        check("sk", secret.scalar().expose_secret().to_repr().as_ref());
+        check("pk", public.to_bytes().as_ref());
+
+        // `alpha` is empty for no input and for one empty input.
+        let input_count = bytes("h").len() / element_len::<S>();
+        let inputs = vector["alpha"].split(',').take(input_count);
+        let ios: Vec<_> = inputs
+            .map(|data| secret.io_pair(Input::new(&decode_hex(data)).unwrap()))
+            .collect();
+        let hashed_inputs = ios.iter().map(|io| io.input.into_element().to_bytes());
+        check("h", &concat(hashed_inputs));
+        check("gamma", &concat(ios.iter().map(|io| io.output.to_bytes())));
+        check("beta", &concat(ios.iter().map(|io| io.output.hash::<32>())));
+
+        let ad = bytes("ad");
+        let mut encoding = vec![0; tiny::Proof::<S>::encoded_len()];
+        let proof = tiny::Proof::prove(&ios, &ad, &secret);
+        proof.encode(&mut encoding).unwrap();
+        check("tiny_proof", &encoding);
+        let proof = tiny::Proof::<S>::decode(&encoding).unwrap();
+        assert_eq!(proof.verify(&ios, &ad, &public), Ok(()));
+
+        let mut encoding = vec![0; thin::Proof::<S>::encoded_len()];
+        let proof = thin::Proof::prove(&ios, &ad, &secret);
+        proof.encode(&mut encoding).unwrap();
+        check("thin_proof", &encoding);
+        let proof = thin::Proof::<S>::decode(&encoding).unwrap();
+        assert_eq!(proof.verify(&ios, &ad, &public), Ok(()));
+
+        let (_, blinding) = pedersen::Proof::prove(&ios, &ad, &secret);
+        check("blinding", blinding.expose_secret().to_repr().as_ref());
+
+        let ring_bytes = bytes("ring_pks");
+        let keys: Vec<_> = ring_bytes
+            .chunks(element_len::<S>())
+            .map(|key| {
+                let mut repr = <S::Group as GroupEncoding>::Repr::default();
+                repr.as_mut().copy_from_slice(key);
+                PublicKey::from_bytes(&repr).unwrap()
+            })
+            .collect();
+        let ring = oom::Ring::new(&keys).unwrap();
+        let proof = RingProof::prove(&ios, &ad, &secret, &ring).unwrap();
+        let mut encoding = vec![0; proof.encoded_len()];
+        proof.encode(&mut encoding).unwrap();
+        let (pedersen, membership) = encoding.split_at(pedersen::Proof::<S>::encoded_len());
+        check("pedersen_proof", pedersen);
+        check("oom_proof", membership);
+        let proof = RingProof::<S>::decode(&encoding).unwrap();
+        assert_eq!(proof.verify(&ios, &ad, &ring), Ok(()));
+    }
+
+    /// The objects of a vector file: one key and one string value on each
+    /// line.
+    pub fn parse_vectors(json: &str) -> Vec<BTreeMap<&str, &str>> {
+        let mut vectors = Vec::new();
+        let mut vector = BTreeMap::new();
+        for line in json.lines().map(str::trim) {
+            if let Some((key, value)) = line.split_once("\": \"") {
+                let value = value.trim_end_matches(',').trim_end_matches('"');
+                vector.insert(key.trim_start_matches('"'), value);
+            } else if line.starts_with('}') {
+                vectors.push(mem::take(&mut vector));
+            }
+        }
+        vectors
+    }
+
+    /// The bytes of a hex string of a vector file.
+    pub fn decode_hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|start| u8::from_str_radix(&text[start..start + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn concat(parts: impl Iterator<Item: AsRef<[u8]>>) -> Vec<u8> {
+        parts.flat_map(|part| part.as_ref().to_vec()).collect()
     }
 }

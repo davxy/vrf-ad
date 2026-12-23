@@ -5,3 +5,4 @@ members = ["benches", "vrf-ad", "vrf-ad-bandersnatch", "vrf-ad-decaf448"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"

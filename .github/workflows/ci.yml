@@ -58,14 +58,25 @@ jobs:
       - name: Test
         run: cargo test --workspace ${{ matrix.features }}
 
+  vectors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the vectors with the Python implementation
+        run: |
+          scripts/vectors/bandersnatch.py --check
+          scripts/vectors/decaf448.py --check
+
   no-std:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         crate:
+          - "-p vrf-ad --no-default-features"
+          - "-p vrf-ad --no-default-features --features alloc"
           - "-p vrf-ad"
-          - "-p vrf-ad --features alloc"
+          - "-p vrf-ad-decaf448 --no-default-features"
           - "-p vrf-ad-decaf448"
           # Not `getrandom`, which needs the random source of an OS.
           - "-p vrf-ad-bandersnatch --features snark"

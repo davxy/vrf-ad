@@ -2,6 +2,8 @@
 name = "vrf-ad-decaf448"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Decaf448 suite for vrf-ad"
 
 [dependencies]
 # Pre-release, so the version is exact: a later pre-release can change the API. The fork has
@@ -9,8 +11,13 @@ edition.workspace = true
 ed448-goldilocks = { git = "https://github.com/davxy/elliptic-curves", rev = "82352abb30c0c2bafbce5aad55884d918398d082", version = "=0.14.0-pre.15", default-features = false }
 group ={ version = "0.14", default-features = false }
 shake = { version = "0.1", default-features = false }
-vrf-ad = { version = "0.1.0", path = "../vrf-ad" }
+vrf-ad = { version = "0.1.0", path = "../vrf-ad", default-features = false }
 
 [dev-dependencies]
 digest = { version = "0.11", default-features = false }
 vrf-ad = { version = "0.1.0", path = "../vrf-ad", features = ["test-utils"] }
+
+[features]
+default = ["alloc", "oom"]
+alloc = ["vrf-ad/alloc"]
+oom = ["alloc", "vrf-ad/oom"]
