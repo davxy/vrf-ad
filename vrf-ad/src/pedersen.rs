@@ -75,12 +75,12 @@ impl<S: Suite> Proof<S> {
         let ios = ios.as_ref();
         let (transcript, c) = self.transcript_and_challenge(ios, ad.as_ref());
         let output_terms = pairs(None, ios).zip(weights::<S>(&transcript)).flat_map(
-            |((input, output), weight)| [(input, weight * self.s), (output, -(weight * c))],
+            |((input, output), weight)| [(input, weight * self.s), (-output, weight * c)],
         );
         let key_terms = [
             (S::Group::generator(), self.s),
             (S::blinding_base(), self.sb),
-            (self.key_commitment.into_item(), -c),
+            (-self.key_commitment.into_item(), c),
         ];
         if linear_combination::<S>(output_terms) != self.ok.into_item()
             || linear_combination::<S>(key_terms) != self.r.into_item()
