@@ -56,7 +56,8 @@ Both are on by default.
 
 This code has no audit. Use it at your own risk.
 
-- The one-out-of-many proof is new code, and no test compares it with another implementation.
+- The one-out-of-many proof is new code. Its fixed vectors come from a Python implementation of the
+  same author, not from an independent one.
 - The backend of the suite multiplies the secrets, so the suite decides if the time depends on
   them. See the README of the suite crate.
 - The time of the `oom` prover depends on the position of its key in the ring.

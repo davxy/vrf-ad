@@ -740,6 +740,7 @@ mod snark {
     use ark_vrf::ring::{RingContext, RingSetup, RingSuite};
     use std::collections::BTreeMap;
     use vrf_ad::ring::{BatchItem, verify_batch};
+    use vrf_ad::test_utils::{decode_hex, parse_vectors};
     use vrf_ad_bandersnatch::snark::{self, Context, PcsParams, RingProof, Setup, SnarkSuite};
 
     const RING_SIZE: usize = 8;
@@ -947,33 +948,10 @@ mod snark {
         assert_eq!(proof.verify(io, b"ad", &verifier), Ok(()));
     }
 
-    /// The objects of a vector file: one key and one string value on each
-    /// line.
-    fn vectors(json: &str) -> Vec<BTreeMap<&str, &str>> {
-        let mut vectors = Vec::new();
-        let mut vector = BTreeMap::new();
-        for line in json.lines().map(str::trim) {
-            if let Some((key, value)) = line.split_once("\": \"") {
-                let value = value.trim_end_matches(',').trim_end_matches('"');
-                vector.insert(key.trim_start_matches('"'), value);
-            } else if line.starts_with('}') {
-                vectors.push(std::mem::take(&mut vector));
-            }
-        }
-        vectors
-    }
-
     fn repr<R: Default + AsMut<[u8]>>(bytes: &[u8]) -> R {
         let mut repr = R::default();
         repr.as_mut().copy_from_slice(bytes);
         repr
-    }
-
-    fn hex(text: &str) -> Vec<u8> {
-        (0..text.len())
-            .step_by(2)
-            .map(|start| u8::from_str_radix(&text[start..start + 2], 16).unwrap())
-            .collect()
     }
 
     /// The vectors fix the bytes of the Ring VRF of ark-vrf with the Zcash
@@ -987,7 +965,7 @@ mod snark {
         assert_eq!(snark::piop_domain_size::<S>(capacity), 2048);
         let setup = Setup::<S>::from_pcs_params(capacity, pcs_params).unwrap();
         let context = Context::<S>::new_insecure(capacity);
-        let vectors = vectors(json);
+        let vectors = parse_vectors(json);
         assert_eq!(vectors.len(), 7);
         std::thread::scope(|scope| {
             for vector in &vectors {
@@ -1003,40 +981,44 @@ mod snark {
         context: &Context<S>,
     ) {
         let comment = vector["comment"];
-        let scalar = vrf_ad::Scalar::<S>::from_repr(repr(&hex(vector["sk"]))).unwrap();
+        let scalar = vrf_ad::Scalar::<S>::from_repr(repr(&decode_hex(vector["sk"]))).unwrap();
         let secret = SecretKey::<S>::from_scalar(scalar).unwrap();
         assert_eq!(
             secret.public_key().to_bytes().as_ref(),
-            hex(vector["pk"]),
+            decode_hex(vector["pk"]),
             "{comment}"
         );
 
-        let io = secret.io_pair(Input::new(&hex(vector["alpha"])).unwrap());
+        let io = secret.io_pair(Input::new(&decode_hex(vector["alpha"])).unwrap());
         assert_eq!(
             io.input.into_element().to_bytes().as_ref(),
-            hex(vector["h"]),
+            decode_hex(vector["h"]),
             "{comment}"
         );
         assert_eq!(
             io.output.to_bytes().as_ref(),
-            hex(vector["gamma"]),
+            decode_hex(vector["gamma"]),
             "{comment}"
         );
-        assert_eq!(io.output.hash::<32>()[..], hex(vector["beta"]), "{comment}");
+        assert_eq!(
+            io.output.hash::<32>()[..],
+            decode_hex(vector["beta"]),
+            "{comment}"
+        );
 
-        let keys: Vec<_> = hex(vector["ring_pks"])
+        let keys: Vec<_> = decode_hex(vector["ring_pks"])
             .chunks(32)
             .map(|bytes| PublicKey::<S>::from_bytes(&repr(bytes)).unwrap())
             .collect();
         let (prover_key, verifier_key) = setup.keys(&keys).unwrap();
         assert_eq!(
             ark_bytes(&verifier_key.commitment()),
-            hex(vector["ring_pks_com"]),
+            decode_hex(vector["ring_pks_com"]),
             "{comment}"
         );
 
         let prover = context.prover(prover_key, &keys).unwrap();
-        let proof = RingProof::prove(io, hex(vector["ad"]), &secret, &prover).unwrap();
+        let proof = RingProof::prove(io, decode_hex(vector["ad"]), &secret, &prover).unwrap();
         let expected: Vec<u8> = [
             "proof_pk_com",
             "proof_r",
@@ -1046,12 +1028,12 @@ mod snark {
             "ring_proof",
         ]
         .into_iter()
-        .flat_map(|key| hex(vector[key]))
+        .flat_map(|key| decode_hex(vector[key]))
         .collect();
         assert_eq!(encode_ring_proof(&proof), expected, "{comment}");
         let verifier = setup.context().verifier(verifier_key);
         assert_eq!(
-            proof.verify(io, hex(vector["ad"]), &verifier),
+            proof.verify(io, decode_hex(vector["ad"]), &verifier),
             Ok(()),
             "{comment}"
         );
@@ -1099,12 +1081,12 @@ mod snark {
         bandersnatch_v1,
         BandersnatchSha512Ell2,
         ArkSuite,
-        "../data/vectors/bandersnatch_sha-512_ell2_ring.json"
+        "../data/vectors/ark-vrf/bandersnatch_sha-512_ell2_ring.json"
     );
     snark_tests!(
         bandersnatch_v2,
         BandersnatchSha512Ell2V2,
         ArkSuiteV2,
-        "../data/vectors/bandersnatch_v2_sha-512_ell2_ring.json"
+        "../data/vectors/ark-vrf/bandersnatch_v2_sha-512_ell2_ring.json"
     );
 }
